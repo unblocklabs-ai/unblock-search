@@ -1,0 +1,63 @@
+{
+  "id": "unblock-search",
+  "name": "Unblock Search",
+  "version": "0.2.0",
+  "description": "Centralized multi-provider web search, X/Twitter search, Google Flights, escalating page fetch, and d1.2 reranking/extraction.",
+  "activation": {
+    "onStartup": true
+  },
+  "skills": [
+    "./skills"
+  ],
+  "contracts": {
+    "webSearchProviders": ["unblock"],
+    "tools": ["unblock_search_extract", "unblock_fetch", "unblock_search_flights"]
+  },
+  "uiHints": {
+    "baseUrl": {
+      "label": "codex-lb Base URL",
+      "help": "Defaults to https://codex.unblocklabs.ai"
+    },
+    "apiKeyFile": {
+      "label": "API Key Env File",
+      "help": "Optional dotenv file containing CODEX_LB_API_KEY (defaults to ~/.openclaw/secrets/unblock-memory-decisions.env)."
+    },
+    "defaultMode": {
+      "label": "Default Search Mode",
+      "help": "fast (single provider + failover), ranked (fan-out + d1.2 rerank), or extract (ranked + page fetch + d1.2 extraction)."
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "baseUrl": { "type": "string" },
+      "apiKey": { "type": ["string", "object"] },
+      "apiKeyFile": { "type": "string" },
+      "defaultMode": {
+        "type": "string",
+        "enum": ["fast", "ranked", "extract"]
+      },
+      "defaultVerticals": {
+        "type": "array",
+        "items": { "type": "string" }
+      },
+      "defaultProviders": {
+        "type": "array",
+        "items": { "type": "string" }
+      },
+      "timeoutMs": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "cacheTtlSeconds": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "webSearch": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    }
+  }
+}

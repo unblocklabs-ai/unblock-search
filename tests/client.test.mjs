@@ -1,0 +1,89 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { UnblockSearchClient, resolveCodexLbApiKey } from "../dist/src/client.js";
+
+test("resolveCodexLbApiKey reads dotenv apiKeyFile", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "unblock-search-test-"));
+  const envFile = path.join(tmp, "decisions.env");
+  fs.writeFileSync(envFile, 'CODEX_LB_API_KEY="sk-test-placeholder-123"\n');
+  try {
+    const key = resolveCodexLbApiKey({ apiKeyFile: envFile });
+    assert.equal(key, "sk-test-placeholder-123");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("UnblockSearchClient.search posts to /v1/search with bearer auth", async () => {
+  let seenUrl = "";
+  let seenAuth = "";
+  let seenBody = null;
+  const client = new UnblockSearchClient({
+    baseUrl: "https://search.example.invalid",
+    apiKey: "sk-unit-test",
+    fetchImpl: async (url, init) => {
+      seenUrl = String(url);
+      seenAuth = String(init?.headers?.Authorization ?? "");
+      seenBody = JSON.parse(String(init?.body ?? "{}"));
+      return new Response(
+        JSON.stringify({
+          query: "nodejs lts",
+          mode: "ranked",
+          results: [{ url: "https://nodejs.org", canonical_url: "https://nodejs.org/", title: "Node.js", snippet: "LTS release", vertical: "web", found_by: ["src_jina"] }],
+          telemetry: { cache_hit: false, took_ms: 420, providers_tried: [] },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    },
+  });
+
+  const res = await client.search({ query: "nodejs lts", verticals: ["web", "x"] });
+  assert.equal(seenUrl, "https://search.example.invalid/v1/search");
+  assert.equal(seenAuth, "Bearer sk-unit-test");
+  assert.deepEqual(seenBody.verticals, ["web", "x"]);
+  assert.equal(res.results.length, 1);
+});
+
+test("UnblockSearchClient.searchFlights posts to /v1/search/flights", async () => {
+  let seenUrl = "";
+  let seenBody = null;
+  const client = new UnblockSearchClient({
+    baseUrl: "https://search.example.invalid",
+    apiKey: "sk-unit-test",
+    fetchImpl: async (url, init) => {
+      seenUrl = String(url);
+      seenBody = JSON.parse(String(init?.body ?? "{}"));
+      return new Response(
+        JSON.stringify({
+          provider: "serpapi",
+          engine: "google_flights",
+          best_flights: [{ price: 420 }],
+          other_flights: [],
+          selected_flights: [],
+          booking_options: [],
+          price_insights: { lowest_price: 420, price_level: "typical" },
+          airports: [],
+          search_metadata: { status: "Success" },
+          telemetry: { took_ms: 120, cache_hit: false, source_id: "src_serpapi", adapter: "serpapi" },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    },
+  });
+
+  const res = await client.searchFlights({
+    departure_id: "LAX",
+    arrival_id: "JFK",
+    outbound_date: "2027-01-15",
+    type: 2,
+    travel_class: 3,
+    include_airlines: "DL",
+  });
+  assert.equal(seenUrl, "https://search.example.invalid/v1/search/flights");
+  assert.equal(seenBody.travel_class, 3);
+  assert.equal(seenBody.include_airlines, "DL");
+  assert.equal(res.best_flights[0].price, 420);
+});
