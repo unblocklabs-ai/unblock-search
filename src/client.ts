@@ -161,6 +161,68 @@ export interface UnblockFlightSearchResponse {
   };
 }
 
+export type IPhoneApp = "instagram";
+export type IPhoneTaskType = "instagram_search" | "instagram_profile" | "instagram_post";
+export type IPhoneSearchTab = "meta_ai" | "top" | "for_you" | "profiles" | "accounts" | "reels" | "audio" | "tags" | "places";
+
+export interface UnblockIPhoneSearchRequest {
+  app?: IPhoneApp | string;
+  task_type?: IPhoneTaskType | string;
+  query: string;
+  tab?: IPhoneSearchTab | string;
+  scroll_pages?: number;
+  inspect_top_k?: number;
+  max_results?: number;
+  include_screenshots?: boolean;
+  cache_ttl_seconds?: number;
+  wait_seconds?: number;
+  preferred_worker?: string;
+  rerank?: {
+    enabled?: boolean;
+    rubric?: string | null;
+    drop_below_score?: number | null;
+    check_sufficiency?: boolean;
+    timeout_ms?: number;
+  };
+  timeout_ms?: number;
+}
+
+export interface UnblockIPhoneSearchHit {
+  url?: string | null;
+  title?: string | null;
+  snippet?: string | null;
+  posted_at?: string | null;
+  handle?: string | null;
+  tab?: string | null;
+  metrics?: Record<string, unknown>;
+  grade?: {
+    score: number;
+    confidence: number;
+    is_spam_or_seo_slop?: number | null;
+  } | null;
+  metadata?: Record<string, unknown>;
+}
+
+export interface UnblockIPhoneSearchResponse {
+  job_id: string;
+  status: "queued" | "running" | "completed" | "failed" | "timed_out" | string;
+  app: string;
+  task_type: string;
+  query: string;
+  worker_id?: string | null;
+  queue_position?: number | null;
+  cache_hit: boolean;
+  meta_ai_summary?: string | null;
+  sufficiency?: { sufficient: boolean; probability: number } | null;
+  profile?: Record<string, unknown> | null;
+  post?: Record<string, unknown> | null;
+  results: UnblockIPhoneSearchHit[];
+  screenshots: string[];
+  raw_observations: string[];
+  error?: string | null;
+  telemetry: Record<string, unknown>;
+}
+
 export const DEFAULT_BASE_URL = "https://codex.unblocklabs.ai";
 export const DEFAULT_KEY_FILE = path.join(os.homedir(), ".openclaw", "secrets", "unblock-memory-decisions.env");
 
@@ -218,7 +280,7 @@ export class UnblockSearchClient {
     return key;
   }
 
-  private async postJson<T>(endpoint: string, body: unknown, timeoutMs?: number): Promise<T> {
+  private async requestJson<T>(method: "GET" | "POST", endpoint: string, body?: unknown, timeoutMs?: number): Promise<T> {
     const key = this.getApiKey();
     const resolvedTimeout =
       timeoutMs !== undefined ? timeoutMs : this.cfg.timeoutMs !== undefined ? this.cfg.timeoutMs : 45_000;
@@ -228,14 +290,17 @@ export class UnblockSearchClient {
         ? setTimeout(() => controller.abort(new Error(`Request timed out after ${resolvedTimeout}ms`)), resolvedTimeout)
         : undefined;
     try {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${key}`,
+        "User-Agent": "unblock-search-plugin/0.3.0",
+      };
+      if (body !== undefined) {
+        headers["Content-Type"] = "application/json";
+      }
       const resp = await this.fetchFn(`${this.baseUrl}${endpoint}`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${key}`,
-          "Content-Type": "application/json",
-          "User-Agent": "unblock-search-plugin/0.2.0",
-        },
-        body: JSON.stringify(body),
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
         signal: timer ? controller.signal : undefined,
       });
       if (!resp.ok) {
@@ -252,6 +317,10 @@ export class UnblockSearchClient {
     } finally {
       if (timer) clearTimeout(timer);
     }
+  }
+
+  private async postJson<T>(endpoint: string, body: unknown, timeoutMs?: number): Promise<T> {
+    return this.requestJson<T>("POST", endpoint, body, timeoutMs);
   }
 
   async search(req: UnblockSearchRequest): Promise<UnblockSearchResponse> {
@@ -282,5 +351,25 @@ export class UnblockSearchClient {
       cache_ttl_seconds: req.cache_ttl_seconds ?? this.cfg.cacheTtlSeconds ?? 900,
     };
     return this.postJson<UnblockFlightSearchResponse>("/v1/search/flights", payload, req.timeout_ms);
+  }
+
+  async searchIPhone(req: UnblockIPhoneSearchRequest): Promise<UnblockIPhoneSearchResponse> {
+    const { timeout_ms, ...rest } = req;
+    const waitSeconds = rest.wait_seconds ?? 110;
+    const payload = {
+      app: "instagram",
+      task_type: "instagram_search",
+      tab: "meta_ai",
+      ...rest,
+      wait_seconds: waitSeconds,
+      cache_ttl_seconds: rest.cache_ttl_seconds ?? this.cfg.cacheTtlSeconds ?? 1800,
+    };
+    const effectiveTimeout = timeout_ms !== undefined ? timeout_ms : Math.max(130_000, waitSeconds * 1000 + 20_000);
+    return this.postJson<UnblockIPhoneSearchResponse>("/v1/search/iphone", payload, effectiveTimeout);
+  }
+
+  async getIPhoneSearchJob(jobId: string, timeoutMs?: number): Promise<UnblockIPhoneSearchResponse> {
+    const encoded = encodeURIComponent(jobId.trim());
+    return this.requestJson<UnblockIPhoneSearchResponse>("GET", `/v1/search/iphone/jobs/${encoded}`, undefined, timeoutMs);
   }
 }

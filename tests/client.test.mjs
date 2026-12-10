@@ -87,3 +87,60 @@ test("UnblockSearchClient.searchFlights posts to /v1/search/flights", async () =
   assert.equal(seenBody.include_airlines, "DL");
   assert.equal(res.best_flights[0].price, 420);
 });
+
+test("UnblockSearchClient.searchIPhone and getIPhoneSearchJob route cleanly", async () => {
+  const calls = [];
+  const client = new UnblockSearchClient({
+    baseUrl: "https://search.example.invalid",
+    apiKey: "sk-unit-test",
+    fetchImpl: async (url, init) => {
+      calls.push({ url: String(url), method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            job_id: "ipj_test123",
+            status: "completed",
+            app: "instagram",
+            task_type: "instagram_search",
+            query: "electrolyte review",
+            worker_id: "iphone_worker_1",
+            cache_hit: false,
+            meta_ai_summary: "Top picks compared.",
+            results: [{ title: "Video by creator1", handle: "@creator1", metrics: { views: "42K" } }],
+            screenshots: [],
+            raw_observations: [],
+            telemetry: { took_ms: 32000 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          job_id: "ipj_test123",
+          status: "completed",
+          app: "instagram",
+          task_type: "instagram_search",
+          query: "electrolyte review",
+          cache_hit: false,
+          results: [],
+          screenshots: [],
+          raw_observations: [],
+          telemetry: {},
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    },
+  });
+
+  const res = await client.searchIPhone({ query: "electrolyte review", scroll_pages: 1, inspect_top_k: 2 });
+  assert.equal(calls[0].url, "https://search.example.invalid/v1/search/iphone");
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[0].body.app, "instagram");
+  assert.equal(calls[0].body.tab, "meta_ai");
+  assert.equal(res.meta_ai_summary, "Top picks compared.");
+
+  const polled = await client.getIPhoneSearchJob("ipj_test123");
+  assert.equal(calls[1].url, "https://search.example.invalid/v1/search/iphone/jobs/ipj_test123");
+  assert.equal(calls[1].method, "GET");
+  assert.equal(polled.job_id, "ipj_test123");
+});

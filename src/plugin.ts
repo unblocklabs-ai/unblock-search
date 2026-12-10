@@ -5,6 +5,7 @@ import {
   type UnblockSearchRequest,
   type UnblockFetchRequest,
   type UnblockFlightSearchRequest,
+  type UnblockIPhoneSearchRequest,
 } from "./client.js";
 
 function extractPluginConfig(raw: unknown): UnblockSearchClientConfig {
@@ -94,6 +95,72 @@ const FlightSearchParamsSchema = {
     multi_city_json: { type: "string", description: "JSON string of multi-city legs when type=3." },
     extra_params: { type: "object", description: "Optional passthrough SerpApi google_flights parameters.", additionalProperties: true },
     cache_ttl_seconds: { type: "integer", minimum: 0, description: "Cache TTL in seconds (default 900; 0 = bypass cache for live fares)." },
+  },
+};
+
+const IPhoneSearchParamsSchema = {
+  type: "object",
+  properties: {
+    job_id: {
+      type: "string",
+      description: "Optional existing job_id to poll for completion (from an earlier HTTP 202 queued/running response). Omit when starting a new search.",
+    },
+    app: {
+      type: "string",
+      enum: ["instagram"],
+      description: "Target iOS app on the physical iPhone farm (default 'instagram').",
+    },
+    task_type: {
+      type: "string",
+      enum: ["instagram_search", "instagram_profile", "instagram_post"],
+      description: "Task type: 'instagram_search' (Meta AI summary + ranked posts/reels), 'instagram_profile' (profile bio/stats/grid), or 'instagram_post'.",
+    },
+    query: {
+      type: "string",
+      description: "Search query (for instagram_search) or handle (for instagram_profile). Required when starting a new job.",
+    },
+    tab: {
+      type: "string",
+      enum: ["meta_ai", "for_you", "top", "profiles", "audio", "tags"],
+      description: "Instagram search tab (default 'meta_ai' for Meta AI summary + For You results).",
+    },
+    scroll_pages: {
+      type: "integer",
+      minimum: 0,
+      description: "Additional grid pages to scroll and capture (default 1; 0 = top screen only).",
+    },
+    inspect_top_k: {
+      type: "integer",
+      minimum: 0,
+      description: "Number of top posts/reels to open for full captions, engagement metrics, and canonical links (default 2; 0 = grid + Meta AI summary only).",
+    },
+    max_results: {
+      type: "integer",
+      minimum: 0,
+      description: "Maximum results to return (0 = unlimited).",
+    },
+    include_screenshots: {
+      type: "boolean",
+      description: "Include base64 PNG screenshots from the physical iPhone (default false).",
+    },
+    wait_seconds: {
+      type: "integer",
+      minimum: 0,
+      description: "Seconds to wait inline for completion before returning status='queued'/'running' with a pollable job_id (default 110; 0 = async enqueue).",
+    },
+    cache_ttl_seconds: {
+      type: "integer",
+      minimum: 0,
+      description: "Cache TTL in seconds (default 1800; 0 = force fresh physical iPhone run).",
+    },
+    preferred_worker: {
+      type: "string",
+      description: "Optional worker_id hint when routing to a specific iPhone worker.",
+    },
+    rubric: {
+      type: "string",
+      description: "Optional custom usefulness rubric for liquid/d1.2-ultra grading of returned iPhone results.",
+    },
   },
 };
 
@@ -239,6 +306,39 @@ export function registerUnblockSearch(api: any): void {
       execute: async (_id: string, args: Record<string, unknown>) => {
         const req = args as unknown as UnblockFlightSearchRequest;
         const res = await client.searchFlights(req);
+        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }], details: res };
+      },
+    });
+
+    api.registerTool({
+      name: "unblock_search_iphone",
+      description:
+        "Run a read-only native iOS Instagram search (with Meta AI summary, ranked posts/reels, full captions, engagement metrics, and d1.2 grading) or profile lookup via the centralized physical iPhone queue, or poll an existing job_id.",
+      parameters: IPhoneSearchParamsSchema,
+      execute: async (_id: string, args: Record<string, unknown>) => {
+        if (typeof args.job_id === "string" && args.job_id.trim()) {
+          const res = await client.getIPhoneSearchJob(args.job_id.trim());
+          return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }], details: res };
+        }
+        const query = String(args.query ?? "").trim();
+        if (!query) {
+          throw new Error("unblock_search_iphone requires either 'query' (for a new search) or 'job_id' (to poll an existing job).");
+        }
+        const req: UnblockIPhoneSearchRequest = {
+          app: typeof args.app === "string" ? args.app : "instagram",
+          task_type: typeof args.task_type === "string" ? args.task_type : "instagram_search",
+          query,
+          tab: typeof args.tab === "string" ? args.tab : "meta_ai",
+          scroll_pages: typeof args.scroll_pages === "number" ? args.scroll_pages : undefined,
+          inspect_top_k: typeof args.inspect_top_k === "number" ? args.inspect_top_k : undefined,
+          max_results: typeof args.max_results === "number" ? args.max_results : undefined,
+          include_screenshots: typeof args.include_screenshots === "boolean" ? args.include_screenshots : undefined,
+          wait_seconds: typeof args.wait_seconds === "number" ? args.wait_seconds : undefined,
+          cache_ttl_seconds: typeof args.cache_ttl_seconds === "number" ? args.cache_ttl_seconds : undefined,
+          preferred_worker: typeof args.preferred_worker === "string" ? args.preferred_worker : undefined,
+          rerank: typeof args.rubric === "string" ? { enabled: true, rubric: args.rubric } : undefined,
+        };
+        const res = await client.searchIPhone(req);
         return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }], details: res };
       },
     });
