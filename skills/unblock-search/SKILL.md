@@ -1,6 +1,6 @@
 ---
 name: unblock-search
-description: Search the web, news, X/Twitter, native iOS Instagram (with Meta AI summaries), and live Google Flights, or fetch and extract structured facts from webpages through the centralized Unblock Search gateway (web_search, unblock_search_extract, unblock_fetch, unblock_search_flights, unblock_search_iphone). Use whenever you need up-to-date web information, social/X posts, Instagram Meta AI search or profile intelligence, live flight fares and price insights, JS-rendered page content, or verified structured data extracted from web pages.
+description: Search the web, news, X/Twitter, native iOS Instagram (with Meta AI summaries), and live Google Flights, or fetch and extract structured facts from webpages through the centralized Unblock Search gateway (unblock_search on OODA / web_search on OpenClaw, unblock_search_extract, unblock_fetch, unblock_search_flights, unblock_search_iphone). Use whenever you need up-to-date web information, social/X posts, Instagram Meta AI search or profile intelligence, live flight fares and price insights, JS-rendered page content, or verified structured data extracted from web pages.
 ---
 
 # Unblock Search
@@ -11,16 +11,16 @@ Use the centralized `unblock-search` tools instead of manual browser scraping or
 
 | Need | Tool | Key Parameters |
 | --- | --- | --- |
-| General web / news lookup | `web_search` | `query`, optional `count` (`0` = all deduplicated hits), `mode` (`ranked` default, `fast`), `freshness` (`day`/`week`/`month`/`year`), `include_domains`, `exclude_domains` |
+| General web / news lookup | `unblock_search` *(OODA)* / `web_search` *(OpenClaw)* | `query`, optional `count` (`0` = all deduplicated hits), `mode` (`ranked` default, `fast`), `freshness` (`day`/`week`/`month`/`year`), `include_domains`, `exclude_domains` |
 | Structured fact extraction from search results | `unblock_search_extract` | `query`, `fields` (typed map of `text`/`number`/`date`/`list`/`estimate`), `top_k_pages` (`0` = all hits), optional `rubric` |
-| Live X / Twitter search | `unblock_search_extract` or `web_search` | `verticals: ["x"]`, `query`, optional `freshness` (`day`/`week`/`month`) — expect ~20–35s for live X queries |
+| Live X / Twitter search | `unblock_search_extract` or `unblock_search` / `web_search` | `verticals: ["x"]`, `query`, optional `freshness` (`day`/`week`/`month`) — expect ~20–35s for live X queries |
 | Native iOS Instagram Meta AI search & profile intel | `unblock_search_iphone` | `query`, `task_type` (`"instagram_search"` default, `"instagram_profile"`), `tab` (`"meta_ai"` default, `"profiles"`, `"audio"`, `"tags"`), `scroll_pages` (default `1`), `inspect_top_k` (default `2`), `wait_seconds` (default `110`), or `job_id` to poll an in-flight job |
 | Read a specific URL (including JS-heavy or 403 pages) | `unblock_fetch` | `url`, optional `escalation` (`["direct","jina","cloudflare"]`), optional `extract_fields`, `max_chars` (`0` = unlimited) |
 | Live Google Flights fares, cabins, booking links, price history | `unblock_search_flights` | `departure_id`, `arrival_id`, `outbound_date`, optional `return_date`, `type` (`1`=round-trip, `2`=one-way, `3`=multi-city), `travel_class` (`1`=Economy, `2`=Premium Economy, `3`=Business, `4`=First), `adults`, `stops` (`0`=any, `1`=nonstop, `2`=<=1 stop, `3`=<=2 stops), `include_airlines` (IATA codes like `"DL"`), `deep_search`, `departure_token`, `booking_token` |
 
 ## Best Practices
 
-1. **Avoid unnecessary page fetches:** Default `web_search` (`ranked` mode) fans out across multiple orthogonal indexes, grades every hit with a calibrated decision model (`[d1.2=0..3]`), and prepends a `[Synthesized answer (d1.2 sufficiency=...)]` summary to result 0. Only call `unblock_fetch` if you need full page text beyond the graded snippets.
+1. **Avoid unnecessary page fetches:** On OODA, call `unblock_search` (NOT the built-in `web_search` fallback); on OpenClaw, `web_search` routes through this gateway. Default `ranked` mode fans out across multiple orthogonal indexes, grades every hit with a calibrated decision model (`[d1.2=0..3]`), and prepends a `[Synthesized answer (d1.2 sufficiency=...)]` summary to result 0. Only call `unblock_fetch` if you need full page text beyond the graded snippets.
 2. **Extract numbers and facts server-side:** When you need specific fields across multiple pages (prices, specs, dates, nutritional facts, counts), pass a `fields` map to `unblock_search_extract` instead of manually fetching and parsing pages. Each extracted field returns `value`, `confidence`, `p_null`, and verbatim `span_text` provenance.
 3. **Use `unblock_search_iphone` for Instagram research (not web scraping):**
    - Instagram's iOS app exposes Meta AI summaries and native search ranking that web browsers cannot access.

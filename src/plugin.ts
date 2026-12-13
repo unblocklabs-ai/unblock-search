@@ -1,14 +1,14 @@
+import type { JsonSchemaObject } from "@unblocklabs/ooda-sdk";
 import {
   DEFAULT_BASE_URL,
   UnblockSearchClient,
   type UnblockSearchClientConfig,
   type UnblockSearchRequest,
   type UnblockFetchRequest,
-  type UnblockFlightSearchRequest,
   type UnblockIPhoneSearchRequest,
 } from "./client.js";
 
-function extractPluginConfig(raw: unknown): UnblockSearchClientConfig {
+export function extractPluginConfig(raw: unknown): UnblockSearchClientConfig {
   if (!raw || typeof raw !== "object") return {};
   const rec = raw as Record<string, unknown>;
   const ws = rec.webSearch && typeof rec.webSearch === "object" ? (rec.webSearch as Record<string, unknown>) : {};
@@ -32,7 +32,7 @@ function getSiteName(url: string): string | undefined {
   }
 }
 
-const WebSearchParamsSchema = {
+export const WebSearchParamsSchema = {
   type: "object",
   properties: {
     query: { type: "string", description: "Search query string." },
@@ -45,9 +45,9 @@ const WebSearchParamsSchema = {
     providers: { type: "array", items: { type: "string" }, description: "Optional explicit provider allowlist (e.g. ['jina', 'exa', 'openai_sub', 'serper'])." },
   },
   required: ["query"],
-};
+} satisfies JsonSchemaObject;
 
-const ExtractSearchParamsSchema = {
+export const ExtractSearchParamsSchema = {
   type: "object",
   properties: {
     ...WebSearchParamsSchema.properties,
@@ -60,9 +60,9 @@ const ExtractSearchParamsSchema = {
     },
   },
   required: ["query"],
-};
+} satisfies JsonSchemaObject;
 
-const FetchParamsSchema = {
+export const FetchParamsSchema = {
   type: "object",
   properties: {
     url: { type: "string", description: "Public http(s) URL to fetch via escalating backends (direct -> Jina Reader -> Cloudflare Browser Rendering)." },
@@ -71,9 +71,9 @@ const FetchParamsSchema = {
     max_chars: { type: "integer", minimum: 0, description: "Optional character cap (0 = unlimited)." },
   },
   required: ["url"],
-};
+} satisfies JsonSchemaObject;
 
-const FlightSearchParamsSchema = {
+export const FlightSearchParamsSchema = {
   type: "object",
   properties: {
     departure_id: { type: "string", description: "3-letter IATA airport code(s) or Google kgmid (e.g. 'JFK', 'LAX,BUR')." },
@@ -96,9 +96,9 @@ const FlightSearchParamsSchema = {
     extra_params: { type: "object", description: "Optional passthrough SerpApi google_flights parameters.", additionalProperties: true },
     cache_ttl_seconds: { type: "integer", minimum: 0, description: "Cache TTL in seconds (default 900; 0 = bypass cache for live fares)." },
   },
-};
+} satisfies JsonSchemaObject;
 
-const IPhoneSearchParamsSchema = {
+export const IPhoneSearchParamsSchema = {
   type: "object",
   properties: {
     job_id: {
@@ -162,7 +162,138 @@ const IPhoneSearchParamsSchema = {
       description: "Optional custom usefulness rubric for liquid/d1.2-ultra grading of returned iPhone results.",
     },
   },
+} satisfies JsonSchemaObject;
+
+function searchArgs(args: Record<string, unknown>): UnblockSearchRequest {
+  return {
+    query: String(args.query ?? ""),
+    mode: args.mode as UnblockSearchRequest["mode"],
+    verticals: Array.isArray(args.verticals) ? args.verticals.map(String) : undefined,
+    providers: Array.isArray(args.providers) ? args.providers.map(String) : undefined,
+    max_results: typeof args.count === "number" ? args.count : 10,
+    freshness: (args.freshness as UnblockSearchRequest["freshness"]) ?? undefined,
+    include_domains: Array.isArray(args.include_domains) ? args.include_domains.map(String) : undefined,
+    exclude_domains: Array.isArray(args.exclude_domains) ? args.exclude_domains.map(String) : undefined,
+  };
+}
+
+export const webSearch = {
+  name: "unblock_search",
+  description:
+    "Search the web, news, and X/Twitter through the centralized Unblock Search gateway (multi-provider fan-out with automatic failover, calibrated d1.2 grading, and synthesized answer summary).",
+  parameters: WebSearchParamsSchema,
+  async run(client: UnblockSearchClient, args: Record<string, unknown>, signal?: AbortSignal) {
+    const res = await client.search(searchArgs(args), signal);
+    const summaryPrefix = res.answer
+      ? `[Synthesized answer${res.sufficiency ? ` (d1.2 sufficiency=${res.sufficiency.probability.toFixed(2)})` : ""}]: ${res.answer}\n---\n`
+      : "";
+    return {
+      kind: "results",
+      provider: "unblock",
+      query: res.query,
+      count: res.results.length,
+      tookMs: res.telemetry.took_ms,
+      cached: res.telemetry.cache_hit || undefined,
+      answer: res.answer ?? undefined,
+      sufficiency: res.sufficiency ?? undefined,
+      results: res.results.map((hit, idx) => {
+        const baseSnippet = hit.grade
+          ? `[d1.2=${hit.grade.score.toFixed(2)} via ${hit.found_by.join("+")}] ${hit.snippet}`
+          : hit.snippet;
+        return {
+          title: hit.title,
+          url: hit.url,
+          snippet: idx === 0 && summaryPrefix ? `${summaryPrefix}${baseSnippet}` : baseSnippet,
+          published: hit.published_at ?? undefined,
+          siteName: getSiteName(hit.url),
+        };
+      }),
+    };
+  },
 };
+
+export const searchTools = [
+  {
+    name: "unblock_search_extract",
+    description:
+      "Run multi-provider web, news, or X/Twitter search through the centralized search gateway, grade hits with d1.2, and optionally fetch top pages to extract typed fields or verbatim quotes.",
+    parameters: ExtractSearchParamsSchema,
+    async run(client: UnblockSearchClient, args: Record<string, unknown>, signal?: AbortSignal) {
+      const fields = args.fields && typeof args.fields === "object" ? (args.fields as Record<string, Record<string, unknown>>) : undefined;
+      return client.search({
+        ...searchArgs(args),
+        mode: fields && Object.keys(fields).length > 0 ? "extract" : ((args.mode as UnblockSearchRequest["mode"]) ?? "ranked"),
+        rerank: {
+          enabled: true,
+          rubric: typeof args.rubric === "string" ? args.rubric : undefined,
+        },
+        extract: fields
+          ? {
+              top_k_pages: typeof args.top_k_pages === "number" ? args.top_k_pages : 3,
+              fields,
+            }
+          : undefined,
+      }, signal);
+    },
+  },
+  {
+    name: "unblock_fetch",
+    description:
+      "Fetch a public URL via codex-lb escalating backends (Direct -> Jina Reader -> Cloudflare Browser Rendering) with optional liquid/d1.2-ultra field extraction.",
+    parameters: FetchParamsSchema,
+    async run(client: UnblockSearchClient, args: Record<string, unknown>, signal?: AbortSignal) {
+      const req: UnblockFetchRequest = {
+        url: String(args.url ?? ""),
+        escalation: Array.isArray(args.escalation) ? (args.escalation as UnblockFetchRequest["escalation"]) : undefined,
+        extract_fields:
+          args.extract_fields && typeof args.extract_fields === "object"
+            ? (args.extract_fields as Record<string, Record<string, unknown>>)
+            : undefined,
+        max_chars: typeof args.max_chars === "number" ? args.max_chars : undefined,
+      };
+      return client.fetchPage(req, signal);
+    },
+  },
+  {
+    name: "unblock_search_flights",
+    description:
+      "Search live Google Flights fares, cabin classes (Economy/Premium Economy/Business/Delta One/First), stops, airline filters, booking links, and price_insights via codex-lb SerpApi.",
+    parameters: FlightSearchParamsSchema,
+    async run(client: UnblockSearchClient, args: Record<string, unknown>, signal?: AbortSignal) {
+      return client.searchFlights(args, signal);
+    },
+  },
+  {
+    name: "unblock_search_iphone",
+    description:
+      "Run a read-only native iOS Instagram search (with Meta AI summary, ranked posts/reels, full captions, engagement metrics, and d1.2 grading) or profile lookup via the centralized physical iPhone queue, or poll an existing job_id.",
+    parameters: IPhoneSearchParamsSchema,
+    async run(client: UnblockSearchClient, args: Record<string, unknown>, signal?: AbortSignal) {
+      if (typeof args.job_id === "string" && args.job_id.trim()) {
+        return client.getIPhoneSearchJob(args.job_id.trim(), undefined, signal);
+      }
+      const query = String(args.query ?? "").trim();
+      if (!query) {
+        throw new Error("unblock_search_iphone requires either 'query' (for a new search) or 'job_id' (to poll an existing job).");
+      }
+      const req: UnblockIPhoneSearchRequest = {
+        app: typeof args.app === "string" ? args.app : "instagram",
+        task_type: typeof args.task_type === "string" ? args.task_type : "instagram_search",
+        query,
+        tab: typeof args.tab === "string" ? args.tab : "meta_ai",
+        scroll_pages: typeof args.scroll_pages === "number" ? args.scroll_pages : undefined,
+        inspect_top_k: typeof args.inspect_top_k === "number" ? args.inspect_top_k : undefined,
+        max_results: typeof args.max_results === "number" ? args.max_results : undefined,
+        include_screenshots: typeof args.include_screenshots === "boolean" ? args.include_screenshots : undefined,
+        wait_seconds: typeof args.wait_seconds === "number" ? args.wait_seconds : undefined,
+        cache_ttl_seconds: typeof args.cache_ttl_seconds === "number" ? args.cache_ttl_seconds : undefined,
+        preferred_worker: typeof args.preferred_worker === "string" ? args.preferred_worker : undefined,
+        rerank: typeof args.rubric === "string" ? { enabled: true, rubric: args.rubric } : undefined,
+      };
+      return client.searchIPhone(req, signal);
+    },
+  },
+];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function registerUnblockSearch(api: any): void {
@@ -198,47 +329,9 @@ export function registerUnblockSearch(api: any): void {
         );
         const client = new UnblockSearchClient(mergedCfg);
         return {
-          description:
-            "Search the web, news, and X/Twitter through the centralized Unblock Search gateway (multi-provider fan-out with automatic failover, calibrated d1.2 grading, and synthesized answer summary).",
-          parameters: WebSearchParamsSchema,
-          execute: async (args: Record<string, unknown>) => {
-            const req: UnblockSearchRequest = {
-              query: String(args.query ?? ""),
-              mode: (args.mode as UnblockSearchRequest["mode"]) ?? mergedCfg.defaultMode ?? "ranked",
-              verticals: Array.isArray(args.verticals) ? args.verticals.map(String) : undefined,
-              providers: Array.isArray(args.providers) ? args.providers.map(String) : undefined,
-              max_results: typeof args.count === "number" ? args.count : 10,
-              freshness: (args.freshness as UnblockSearchRequest["freshness"]) ?? undefined,
-              include_domains: Array.isArray(args.include_domains) ? args.include_domains.map(String) : undefined,
-              exclude_domains: Array.isArray(args.exclude_domains) ? args.exclude_domains.map(String) : undefined,
-            };
-            const res = await client.search(req);
-            const summaryPrefix = res.answer
-              ? `[Synthesized answer${res.sufficiency ? ` (d1.2 sufficiency=${res.sufficiency.probability.toFixed(2)})` : ""}]: ${res.answer}\n---\n`
-              : "";
-            return {
-              kind: "results",
-              provider: "unblock",
-              query: res.query,
-              count: res.results.length,
-              tookMs: res.telemetry.took_ms,
-              cached: res.telemetry.cache_hit || undefined,
-              answer: res.answer ?? undefined,
-              sufficiency: res.sufficiency ?? undefined,
-              results: res.results.map((hit, idx) => {
-                const baseSnippet = hit.grade
-                  ? `[d1.2=${hit.grade.score.toFixed(2)} via ${hit.found_by.join("+")}] ${hit.snippet}`
-                  : hit.snippet;
-                return {
-                  title: hit.title,
-                  url: hit.url,
-                  snippet: idx === 0 && summaryPrefix ? `${summaryPrefix}${baseSnippet}` : baseSnippet,
-                  published: hit.published_at ?? undefined,
-                  siteName: getSiteName(hit.url),
-                };
-              }),
-            };
-          },
+          description: webSearch.description,
+          parameters: webSearch.parameters,
+          execute: (args: Record<string, unknown>) => webSearch.run(client, args),
         };
       },
     });
@@ -246,101 +339,14 @@ export function registerUnblockSearch(api: any): void {
 
   if (typeof api.registerTool === "function") {
     const client = new UnblockSearchClient(pluginCfg);
-
-    api.registerTool({
-      name: "unblock_search_extract",
-      description:
-        "Run multi-provider web, news, or X/Twitter search through the centralized search gateway, grade hits with d1.2, and optionally fetch top pages to extract typed fields or verbatim quotes.",
-      parameters: ExtractSearchParamsSchema,
-      execute: async (_id: string, args: Record<string, unknown>) => {
-        const fields = args.fields && typeof args.fields === "object" ? (args.fields as Record<string, Record<string, unknown>>) : undefined;
-        const res = await client.search({
-          query: String(args.query ?? ""),
-          mode: fields && Object.keys(fields).length > 0 ? "extract" : ((args.mode as UnblockSearchRequest["mode"]) ?? "ranked"),
-          verticals: Array.isArray(args.verticals) ? args.verticals.map(String) : undefined,
-          providers: Array.isArray(args.providers) ? args.providers.map(String) : undefined,
-          max_results: typeof args.count === "number" ? args.count : 10,
-          freshness: (args.freshness as UnblockSearchRequest["freshness"]) ?? undefined,
-          include_domains: Array.isArray(args.include_domains) ? args.include_domains.map(String) : undefined,
-          exclude_domains: Array.isArray(args.exclude_domains) ? args.exclude_domains.map(String) : undefined,
-          rerank: {
-            enabled: true,
-            rubric: typeof args.rubric === "string" ? args.rubric : undefined,
-          },
-          extract: fields
-            ? {
-                top_k_pages: typeof args.top_k_pages === "number" ? args.top_k_pages : 3,
-                fields,
-              }
-            : undefined,
-        });
-        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }], details: res };
-      },
-    });
-
-    api.registerTool({
-      name: "unblock_fetch",
-      description:
-        "Fetch a public URL via codex-lb escalating backends (Direct -> Jina Reader -> Cloudflare Browser Rendering) with optional liquid/d1.2-ultra field extraction.",
-      parameters: FetchParamsSchema,
-      execute: async (_id: string, args: Record<string, unknown>) => {
-        const req: UnblockFetchRequest = {
-          url: String(args.url ?? ""),
-          escalation: Array.isArray(args.escalation) ? (args.escalation as UnblockFetchRequest["escalation"]) : undefined,
-          extract_fields:
-            args.extract_fields && typeof args.extract_fields === "object"
-              ? (args.extract_fields as Record<string, Record<string, unknown>>)
-              : undefined,
-          max_chars: typeof args.max_chars === "number" ? args.max_chars : undefined,
-        };
-        const res = await client.fetchPage(req);
-        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }], details: res };
-      },
-    });
-
-    api.registerTool({
-      name: "unblock_search_flights",
-      description:
-        "Search live Google Flights fares, cabin classes (Economy/Premium Economy/Business/Delta One/First), stops, airline filters, booking links, and price_insights via codex-lb SerpApi.",
-      parameters: FlightSearchParamsSchema,
-      execute: async (_id: string, args: Record<string, unknown>) => {
-        const req = args as unknown as UnblockFlightSearchRequest;
-        const res = await client.searchFlights(req);
-        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }], details: res };
-      },
-    });
-
-    api.registerTool({
-      name: "unblock_search_iphone",
-      description:
-        "Run a read-only native iOS Instagram search (with Meta AI summary, ranked posts/reels, full captions, engagement metrics, and d1.2 grading) or profile lookup via the centralized physical iPhone queue, or poll an existing job_id.",
-      parameters: IPhoneSearchParamsSchema,
-      execute: async (_id: string, args: Record<string, unknown>) => {
-        if (typeof args.job_id === "string" && args.job_id.trim()) {
-          const res = await client.getIPhoneSearchJob(args.job_id.trim());
+    for (const { name, description, parameters, run } of searchTools) {
+      api.registerTool({
+        name, description, parameters,
+        execute: async (_id: string, args: Record<string, unknown>) => {
+          const res = await run(client, args);
           return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }], details: res };
-        }
-        const query = String(args.query ?? "").trim();
-        if (!query) {
-          throw new Error("unblock_search_iphone requires either 'query' (for a new search) or 'job_id' (to poll an existing job).");
-        }
-        const req: UnblockIPhoneSearchRequest = {
-          app: typeof args.app === "string" ? args.app : "instagram",
-          task_type: typeof args.task_type === "string" ? args.task_type : "instagram_search",
-          query,
-          tab: typeof args.tab === "string" ? args.tab : "meta_ai",
-          scroll_pages: typeof args.scroll_pages === "number" ? args.scroll_pages : undefined,
-          inspect_top_k: typeof args.inspect_top_k === "number" ? args.inspect_top_k : undefined,
-          max_results: typeof args.max_results === "number" ? args.max_results : undefined,
-          include_screenshots: typeof args.include_screenshots === "boolean" ? args.include_screenshots : undefined,
-          wait_seconds: typeof args.wait_seconds === "number" ? args.wait_seconds : undefined,
-          cache_ttl_seconds: typeof args.cache_ttl_seconds === "number" ? args.cache_ttl_seconds : undefined,
-          preferred_worker: typeof args.preferred_worker === "string" ? args.preferred_worker : undefined,
-          rerank: typeof args.rubric === "string" ? { enabled: true, rubric: args.rubric } : undefined,
-        };
-        const res = await client.searchIPhone(req);
-        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }], details: res };
-      },
-    });
+        },
+      });
+    }
   }
 }

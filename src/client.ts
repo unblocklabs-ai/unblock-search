@@ -280,7 +280,7 @@ export class UnblockSearchClient {
     return key;
   }
 
-  private async requestJson<T>(method: "GET" | "POST", endpoint: string, body?: unknown, timeoutMs?: number): Promise<T> {
+  private async requestJson<T>(method: "GET" | "POST", endpoint: string, body?: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
     const key = this.getApiKey();
     const resolvedTimeout =
       timeoutMs !== undefined ? timeoutMs : this.cfg.timeoutMs !== undefined ? this.cfg.timeoutMs : 45_000;
@@ -292,7 +292,7 @@ export class UnblockSearchClient {
     try {
       const headers: Record<string, string> = {
         Authorization: `Bearer ${key}`,
-        "User-Agent": "unblock-search-plugin/0.3.0",
+        "User-Agent": "unblock-search-plugin/0.3.1",
       };
       if (body !== undefined) {
         headers["Content-Type"] = "application/json";
@@ -301,7 +301,7 @@ export class UnblockSearchClient {
         method,
         headers,
         body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal: timer ? controller.signal : undefined,
+        signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
       });
       if (!resp.ok) {
         let detail = "";
@@ -319,11 +319,7 @@ export class UnblockSearchClient {
     }
   }
 
-  private async postJson<T>(endpoint: string, body: unknown, timeoutMs?: number): Promise<T> {
-    return this.requestJson<T>("POST", endpoint, body, timeoutMs);
-  }
-
-  async search(req: UnblockSearchRequest): Promise<UnblockSearchResponse> {
+  async search(req: UnblockSearchRequest, signal?: AbortSignal): Promise<UnblockSearchResponse> {
     const verticals = req.verticals ?? this.cfg.defaultVerticals ?? ["web"];
     const payload: UnblockSearchRequest = {
       ...req,
@@ -334,26 +330,26 @@ export class UnblockSearchClient {
     };
     const isSlowVertical = verticals.some((v) => v === "x" || v === "twitter");
     const effectiveTimeout = req.timeout_ms ?? (isSlowVertical ? 90_000 : undefined);
-    return this.postJson<UnblockSearchResponse>("/v1/search", payload, effectiveTimeout);
+    return this.requestJson("POST", "/v1/search", payload, effectiveTimeout, signal);
   }
 
-  async fetchPage(req: UnblockFetchRequest): Promise<UnblockFetchResponse> {
+  async fetchPage(req: UnblockFetchRequest, signal?: AbortSignal): Promise<UnblockFetchResponse> {
     const payload: UnblockFetchRequest = {
       ...req,
       cache_ttl_seconds: req.cache_ttl_seconds ?? this.cfg.cacheTtlSeconds ?? 900,
     };
-    return this.postJson<UnblockFetchResponse>("/v1/fetch", payload, req.timeout_ms);
+    return this.requestJson("POST", "/v1/fetch", payload, req.timeout_ms, signal);
   }
 
-  async searchFlights(req: UnblockFlightSearchRequest): Promise<UnblockFlightSearchResponse> {
+  async searchFlights(req: UnblockFlightSearchRequest, signal?: AbortSignal): Promise<UnblockFlightSearchResponse> {
     const payload: UnblockFlightSearchRequest = {
       ...req,
       cache_ttl_seconds: req.cache_ttl_seconds ?? this.cfg.cacheTtlSeconds ?? 900,
     };
-    return this.postJson<UnblockFlightSearchResponse>("/v1/search/flights", payload, req.timeout_ms);
+    return this.requestJson("POST", "/v1/search/flights", payload, req.timeout_ms, signal);
   }
 
-  async searchIPhone(req: UnblockIPhoneSearchRequest): Promise<UnblockIPhoneSearchResponse> {
+  async searchIPhone(req: UnblockIPhoneSearchRequest, signal?: AbortSignal): Promise<UnblockIPhoneSearchResponse> {
     const { timeout_ms, ...rest } = req;
     const waitSeconds = rest.wait_seconds ?? 110;
     const payload = {
@@ -365,11 +361,11 @@ export class UnblockSearchClient {
       cache_ttl_seconds: rest.cache_ttl_seconds ?? this.cfg.cacheTtlSeconds ?? 1800,
     };
     const effectiveTimeout = timeout_ms !== undefined ? timeout_ms : Math.max(130_000, waitSeconds * 1000 + 20_000);
-    return this.postJson<UnblockIPhoneSearchResponse>("/v1/search/iphone", payload, effectiveTimeout);
+    return this.requestJson("POST", "/v1/search/iphone", payload, effectiveTimeout, signal);
   }
 
-  async getIPhoneSearchJob(jobId: string, timeoutMs?: number): Promise<UnblockIPhoneSearchResponse> {
+  async getIPhoneSearchJob(jobId: string, timeoutMs?: number, signal?: AbortSignal): Promise<UnblockIPhoneSearchResponse> {
     const encoded = encodeURIComponent(jobId.trim());
-    return this.requestJson<UnblockIPhoneSearchResponse>("GET", `/v1/search/iphone/jobs/${encoded}`, undefined, timeoutMs);
+    return this.requestJson<UnblockIPhoneSearchResponse>("GET", `/v1/search/iphone/jobs/${encoded}`, undefined, timeoutMs, signal);
   }
 }
