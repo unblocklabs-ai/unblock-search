@@ -1,6 +1,6 @@
 {
   "name": "@unblocklabs/unblock-search",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Unified OpenClaw web search, escalating fetch, Google Flights, physical iPhone app search, and d1.2 extraction plugin",
   "type": "module",
   "license": "MIT",
@@ -37,7 +37,9 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "pretest": "npm run build",
-    "test": "node --test 'tests/**/*.test.mjs'"
+    "test": "node --test 'tests/**/*.test.mjs'",
+    "preflight": "npm run typecheck && npm test",
+    "release:check": "node scripts/check-release-version.mjs"
   },
   "devDependencies": {
     "@unblocklabs/ooda-sdk": "^0.0.46",
