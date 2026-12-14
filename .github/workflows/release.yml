@@ -42,6 +42,6 @@ jobs:
       - run: npm run preflight
       - name: Publish to npm
         env:
-          NPM_TAG: ${{ (github.event.release.prerelease || contains(inputs.tag, '-')) && 'next' || 'latest' }}
+          NPM_TAG: ${{ (github.event.release.prerelease || contains(github.event.release.tag_name || inputs.tag, '-')) && 'next' || 'latest' }}
           NPM_CONFIG_LOGLEVEL: verbose
         run: node scripts/publish-npm.mjs

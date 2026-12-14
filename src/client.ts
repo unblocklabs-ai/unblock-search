@@ -252,9 +252,12 @@ export function resolveCodexLbApiKey(cfg: UnblockSearchClientConfig): string | u
   if (typeof cfg.apiKey === "string" && cfg.apiKey.trim()) {
     return cfg.apiKey.trim();
   }
-  if (cfg.apiKeyFile) {
-    const fromCustom = readKeyFromDotenv(cfg.apiKeyFile);
-    if (fromCustom) return fromCustom;
+  if (typeof cfg.apiKeyFile === "string" && cfg.apiKeyFile.trim()) {
+    const fromCustom = readKeyFromDotenv(cfg.apiKeyFile.trim());
+    if (!fromCustom) {
+      throw new Error(`Configured apiKeyFile "${cfg.apiKeyFile}" is missing or does not contain CODEX_LB_API_KEY.`);
+    }
+    return fromCustom;
   }
   const envKey = process.env.CODEX_LB_API_KEY?.trim();
   if (envKey) return envKey;
@@ -292,7 +295,7 @@ export class UnblockSearchClient {
     try {
       const headers: Record<string, string> = {
         Authorization: `Bearer ${key}`,
-        "User-Agent": "unblock-search-plugin/0.3.1",
+        "User-Agent": "unblock-search-plugin/0.3.3",
       };
       if (body !== undefined) {
         headers["Content-Type"] = "application/json";
@@ -329,7 +332,17 @@ export class UnblockSearchClient {
       cache_ttl_seconds: req.cache_ttl_seconds ?? this.cfg.cacheTtlSeconds ?? 900,
     };
     const isSlowVertical = verticals.some((v) => v === "x" || v === "twitter");
-    const effectiveTimeout = req.timeout_ms ?? (isSlowVertical ? 90_000 : undefined);
+    const verticalFloor = isSlowVertical ? 90_000 : undefined;
+    const effectiveTimeout =
+      req.timeout_ms !== undefined
+        ? req.timeout_ms
+        : this.cfg.timeoutMs === 0
+          ? 0
+          : this.cfg.timeoutMs !== undefined
+            ? verticalFloor !== undefined
+              ? Math.max(this.cfg.timeoutMs, verticalFloor)
+              : this.cfg.timeoutMs
+            : verticalFloor;
     return this.requestJson("POST", "/v1/search", payload, effectiveTimeout, signal);
   }
 
@@ -360,7 +373,15 @@ export class UnblockSearchClient {
       wait_seconds: waitSeconds,
       cache_ttl_seconds: rest.cache_ttl_seconds ?? this.cfg.cacheTtlSeconds ?? 1800,
     };
-    const effectiveTimeout = timeout_ms !== undefined ? timeout_ms : Math.max(130_000, waitSeconds * 1000 + 20_000);
+    const iphoneFloor = Math.max(130_000, waitSeconds * 1000 + 20_000);
+    const effectiveTimeout =
+      timeout_ms !== undefined
+        ? timeout_ms
+        : this.cfg.timeoutMs === 0
+          ? 0
+          : this.cfg.timeoutMs !== undefined
+            ? Math.max(this.cfg.timeoutMs, iphoneFloor)
+            : iphoneFloor;
     return this.requestJson("POST", "/v1/search/iphone", payload, effectiveTimeout, signal);
   }
 

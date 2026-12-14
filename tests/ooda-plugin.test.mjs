@@ -112,4 +112,62 @@ test("service reload uses the incoming config and resolves key files beside the 
   const next = { baseUrl: "https://next.invalid", apiKeyFile: "key.env" };
   await service.onConfigReload(next);
   assert.deepEqual(await fetchPage(tools), { url: "https://next.invalid/v1/fetch", auth: "Bearer updated" });
+  // A missing explicit apiKeyFile must fail reload instead of silently falling back to ambient credentials.
+  assert.throws(() => service.onConfigReload({ baseUrl: "https://next.invalid", apiKeyFile: "missing.env" }),
+    /Configured apiKeyFile/);
+  // Previous valid client stays active after rejected reload.
+  assert.deepEqual(await fetchPage(tools), { url: "https://next.invalid/v1/fetch", auth: "Bearer updated" });
+});
+
+test("OpenClaw paths forward abort signal; cache_ttl_seconds=0, top_k_pages, domain_filter, and timeoutMs=0 are honored", { timeout: 2000 }, async (t) => {
+  // 1) OpenClaw cancellation on both web_search provider and registerTool paths
+  t.mock.method(globalThis, "fetch", (_, { signal }) => new Promise((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  }));
+  let provider;
+  const ocTools = {};
+  openclaw.register({
+    pluginConfig: { ...config, timeoutMs: 0 },
+    registerWebSearchProvider(p) { provider = p; },
+    registerTool(tool) { ocTools[tool.name] = tool; },
+  });
+  const ac1 = new AbortController();
+  const p1 = provider.createTool({}).execute({ query: "cats" }, { signal: ac1.signal });
+  ac1.abort();
+  await assert.rejects(p1, { name: "AbortError" });
+
+  const ac2 = new AbortController();
+  const p2 = ocTools.unblock_fetch.execute("call-1", { url: "https://example.org" }, ac2.signal);
+  ac2.abort();
+  await assert.rejects(p2, { name: "AbortError" });
+});
+
+test("cache_ttl_seconds=0, top_k_pages without fields, domain_filter, and defaultMode validation work cleanly", async (t) => {
+  const bodies = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return Response.json(url.endsWith("/search") ? { query: "q", results: [], telemetry: { took_ms: 1 } } : { ok: true });
+  });
+  const { tools } = register({ host: { pluginConfig: { ...config, timeoutMs: 0 }, configPath: "/agent/config.json" } });
+  await tools.unblock_search.execute({ query: "q", cache_ttl_seconds: 0, domain_filter: ["example.com"] }, {});
+  assert.equal(bodies.at(-1).cache_ttl_seconds, 0);
+  assert.deepEqual(bodies.at(-1).include_domains, ["example.com"]);
+  assert.equal(bodies.at(-1).exclude_domains, undefined);
+
+  // OpenClaw negative domain_filter ("-reddit.com") maps to exclude_domains, not include_domains; mixed list throws.
+  await tools.unblock_search.execute({ query: "q", domain_filter: ["-reddit.com", "-pinterest.com"] }, {});
+  assert.deepEqual(bodies.at(-1).exclude_domains, ["reddit.com", "pinterest.com"]);
+  assert.equal(bodies.at(-1).include_domains, undefined);
+  await assert.rejects(tools.unblock_search.execute({ query: "q", domain_filter: ["example.com", "-reddit.com"] }, {}),
+    /cannot mix/);
+
+  await tools.unblock_search_extract.execute({ query: "q", mode: "extract", top_k_pages: 5, cache_ttl_seconds: 0 }, {});
+  assert.equal(bodies.at(-1).cache_ttl_seconds, 0);
+  assert.deepEqual(bodies.at(-1).extract, { top_k_pages: 5 });
+
+  await tools.unblock_fetch.execute({ url: "https://example.com", cache_ttl_seconds: 0 }, {});
+  assert.equal(bodies.at(-1).cache_ttl_seconds, 0);
+
+  assert.throws(() => register({ host: { pluginConfig: { ...config, defaultMode: "bogus" }, configPath: "/agent/config.json" } }),
+    /Invalid unblock-search defaultMode/);
 });

@@ -1,6 +1,6 @@
 {
   "name": "@unblocklabs/unblock-search",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Unified OpenClaw web search, escalating fetch, Google Flights, physical iPhone app search, and d1.2 extraction plugin",
   "type": "module",
   "license": "MIT",

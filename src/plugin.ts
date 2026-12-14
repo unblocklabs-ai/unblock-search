@@ -8,15 +8,21 @@ import {
   type UnblockIPhoneSearchRequest,
 } from "./client.js";
 
+const VALID_MODES = new Set(["fast", "ranked", "extract"]);
+
 export function extractPluginConfig(raw: unknown): UnblockSearchClientConfig {
   if (!raw || typeof raw !== "object") return {};
   const rec = raw as Record<string, unknown>;
   const ws = rec.webSearch && typeof rec.webSearch === "object" ? (rec.webSearch as Record<string, unknown>) : {};
+  const rawMode = rec.defaultMode === null || rec.defaultMode === "" ? undefined : rec.defaultMode;
+  if (rawMode !== undefined && (typeof rawMode !== "string" || !VALID_MODES.has(rawMode))) {
+    throw new Error(`Invalid unblock-search defaultMode "${String(rawMode)}" (expected "fast", "ranked", or "extract").`);
+  }
   return {
     baseUrl: typeof rec.baseUrl === "string" ? rec.baseUrl : typeof ws.baseUrl === "string" ? ws.baseUrl : DEFAULT_BASE_URL,
     apiKey: typeof rec.apiKey === "string" ? rec.apiKey : typeof ws.apiKey === "string" ? ws.apiKey : undefined,
-    apiKeyFile: typeof rec.apiKeyFile === "string" ? rec.apiKeyFile : undefined,
-    defaultMode: (rec.defaultMode as UnblockSearchClientConfig["defaultMode"]) ?? "ranked",
+    apiKeyFile: typeof rec.apiKeyFile === "string" && rec.apiKeyFile.trim() ? rec.apiKeyFile.trim() : undefined,
+    defaultMode: (rawMode as UnblockSearchClientConfig["defaultMode"]) ?? "ranked",
     defaultVerticals: Array.isArray(rec.defaultVerticals) ? rec.defaultVerticals.map(String) : undefined,
     defaultProviders: Array.isArray(rec.defaultProviders) ? rec.defaultProviders.map(String) : undefined,
     timeoutMs: typeof rec.timeoutMs === "number" ? rec.timeoutMs : undefined,
@@ -42,7 +48,9 @@ export const WebSearchParamsSchema = {
     freshness: { type: "string", enum: ["day", "week", "month", "year"], description: "Recency filter." },
     include_domains: { type: "array", items: { type: "string" }, description: "Restrict search to these domains." },
     exclude_domains: { type: "array", items: { type: "string" }, description: "Exclude these domains." },
+    domain_filter: { type: "array", items: { type: "string" }, description: "OpenClaw-compatible allowlist domains, or '-domain' entries to deny (not mixed)." },
     providers: { type: "array", items: { type: "string" }, description: "Optional explicit provider allowlist (e.g. ['jina', 'exa', 'openai_sub', 'serper'])." },
+    cache_ttl_seconds: { type: "integer", minimum: 0, description: "Cache TTL in seconds (0 = bypass cache)." },
   },
   required: ["query"],
 } satisfies JsonSchemaObject;
@@ -69,6 +77,7 @@ export const FetchParamsSchema = {
     escalation: { type: "array", items: { type: "string", enum: ["direct", "jina", "cloudflare"] } },
     extract_fields: { type: "object", description: "Optional liquid/d1.2-ultra extraction fields to run on the fetched page.", additionalProperties: true },
     max_chars: { type: "integer", minimum: 0, description: "Optional character cap (0 = unlimited)." },
+    cache_ttl_seconds: { type: "integer", minimum: 0, description: "Cache TTL in seconds (0 = bypass cache)." },
   },
   required: ["url"],
 } satisfies JsonSchemaObject;
@@ -165,6 +174,19 @@ export const IPhoneSearchParamsSchema = {
 } satisfies JsonSchemaObject;
 
 function searchArgs(args: Record<string, unknown>): UnblockSearchRequest {
+  let includeDomains = Array.isArray(args.include_domains) ? args.include_domains.map(String) : undefined;
+  let excludeDomains = Array.isArray(args.exclude_domains) ? args.exclude_domains.map(String) : undefined;
+  // OpenClaw web_search compatibility: domain_filter supports either allowlist entries or "-domain.com" denylist entries.
+  if (Array.isArray(args.domain_filter)) {
+    const entries = args.domain_filter.map((v) => String(v).trim()).filter(Boolean);
+    const negatives = entries.filter((e) => e.startsWith("-")).map((e) => e.slice(1).trim()).filter(Boolean);
+    const positives = entries.filter((e) => !e.startsWith("-"));
+    if (negatives.length > 0 && positives.length > 0) {
+      throw new Error("domain_filter cannot mix positive allowlist domains and '-' denylist domains");
+    }
+    if (negatives.length > 0 && !excludeDomains) excludeDomains = negatives;
+    else if (positives.length > 0 && !includeDomains) includeDomains = positives;
+  }
   return {
     query: String(args.query ?? ""),
     mode: args.mode as UnblockSearchRequest["mode"],
@@ -172,8 +194,9 @@ function searchArgs(args: Record<string, unknown>): UnblockSearchRequest {
     providers: Array.isArray(args.providers) ? args.providers.map(String) : undefined,
     max_results: typeof args.count === "number" ? args.count : 10,
     freshness: (args.freshness as UnblockSearchRequest["freshness"]) ?? undefined,
-    include_domains: Array.isArray(args.include_domains) ? args.include_domains.map(String) : undefined,
-    exclude_domains: Array.isArray(args.exclude_domains) ? args.exclude_domains.map(String) : undefined,
+    include_domains: includeDomains,
+    exclude_domains: excludeDomains,
+    cache_ttl_seconds: typeof args.cache_ttl_seconds === "number" ? args.cache_ttl_seconds : undefined,
   };
 }
 
@@ -220,19 +243,22 @@ export const searchTools = [
     parameters: ExtractSearchParamsSchema,
     async run(client: UnblockSearchClient, args: Record<string, unknown>, signal?: AbortSignal) {
       const fields = args.fields && typeof args.fields === "object" ? (args.fields as Record<string, Record<string, unknown>>) : undefined;
+      const mode = fields && Object.keys(fields).length > 0 ? "extract" : ((args.mode as UnblockSearchRequest["mode"]) ?? "ranked");
+      const hasTopK = typeof args.top_k_pages === "number";
       return client.search({
         ...searchArgs(args),
-        mode: fields && Object.keys(fields).length > 0 ? "extract" : ((args.mode as UnblockSearchRequest["mode"]) ?? "ranked"),
+        mode,
         rerank: {
           enabled: true,
           rubric: typeof args.rubric === "string" ? args.rubric : undefined,
         },
-        extract: fields
-          ? {
-              top_k_pages: typeof args.top_k_pages === "number" ? args.top_k_pages : 3,
-              fields,
-            }
-          : undefined,
+        extract:
+          fields || mode === "extract"
+            ? {
+                top_k_pages: hasTopK ? (args.top_k_pages as number) : 3,
+                ...(fields ? { fields } : {}),
+              }
+            : undefined,
       }, signal);
     },
   },
@@ -250,6 +276,7 @@ export const searchTools = [
             ? (args.extract_fields as Record<string, Record<string, unknown>>)
             : undefined,
         max_chars: typeof args.max_chars === "number" ? args.max_chars : undefined,
+        cache_ttl_seconds: typeof args.cache_ttl_seconds === "number" ? args.cache_ttl_seconds : undefined,
       };
       return client.fetchPage(req, signal);
     },
@@ -331,7 +358,8 @@ export function registerUnblockSearch(api: any): void {
         return {
           description: webSearch.description,
           parameters: webSearch.parameters,
-          execute: (args: Record<string, unknown>) => webSearch.run(client, args),
+          execute: (args: Record<string, unknown>, execCtx?: { signal?: AbortSignal }) =>
+            webSearch.run(client, args, execCtx?.signal),
         };
       },
     });
@@ -342,8 +370,8 @@ export function registerUnblockSearch(api: any): void {
     for (const { name, description, parameters, run } of searchTools) {
       api.registerTool({
         name, description, parameters,
-        execute: async (_id: string, args: Record<string, unknown>) => {
-          const res = await run(client, args);
+        execute: async (_id: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+          const res = await run(client, args, signal);
           return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }], details: res };
         },
       });

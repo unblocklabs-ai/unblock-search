@@ -1,7 +1,7 @@
 {
   "id": "unblock-search",
   "name": "Unblock Search",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Centralized multi-provider web search, X/Twitter search, Google Flights, physical iPhone app search (Instagram Meta AI), escalating page fetch, and d1.2 reranking/extraction.",
   "activation": {
     "onStartup": true

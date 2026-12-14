@@ -1,7 +1,7 @@
 {
   "id": "unblock-search",
   "name": "Unblock Search",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "sdkApiVersion": 1,
   "minSdkMinor": 0,
   "skills": ["./skills"],
