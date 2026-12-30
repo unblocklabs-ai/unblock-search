@@ -121,6 +121,12 @@ function isNonEmptyPresent(value: unknown): boolean {
   return true;
 }
 
+function isNonEmptyBranchObject(value: unknown): boolean {
+  if (!isPresent(value)) return false;
+  if (!isPlainObject(value)) return true;
+  return Object.values(value).some((v) => isNonEmptyPresent(v));
+}
+
 function optionalTrimmedString(value: unknown, label: string): string | undefined {
   if (!isPresent(value)) return undefined;
   if (typeof value !== "string") {
@@ -586,6 +592,9 @@ function translateFlightsArgs(raw: unknown): UnblockFlightSearchRequest {
   if (req.departure_token && req.booking_token) {
     throw new Error("flights.departure_token and flights.booking_token cannot be combined in the same call.");
   }
+  if (req.outbound_date && req.return_date && req.return_date < req.outbound_date) {
+    throw new Error(`flights.return_date (${req.return_date}) must be on or after flights.depart_date (${req.outbound_date}).`);
+  }
 
   const hasRoute = Boolean(req.departure_id && req.arrival_id);
   const hasMultiCity = Boolean(req.multi_city_json);
@@ -695,28 +704,35 @@ export async function runUnifiedSearch(
   assertNoUnknownKeys(args, KNOWN_SEARCH_ROOT_KEYS, "unblock_search");
 
   const hasQuery = isNonEmptyPresent(args.query);
-  const hasFlights = isPresent(args.flights);
-  const hasIPhone = isPresent(args.iphone);
+  const hasFlights = isNonEmptyBranchObject(args.flights);
+  const hasIPhone = isNonEmptyBranchObject(args.iphone);
   const activeBranches = [
     ...(hasQuery ? ["query"] : []),
     ...(hasFlights ? ["flights"] : []),
     ...(hasIPhone ? ["iphone"] : []),
   ];
 
-  if (activeBranches.length === 0) {
+  // Standalone empty branch objects (e.g. { flights: {} } or { iphone: {} }) still route to their branch validator.
+  let selectedBranch: "query" | "flights" | "iphone";
+  if (activeBranches.length === 1) {
+    selectedBranch = activeBranches[0] as "query" | "flights" | "iphone";
+  } else if (activeBranches.length > 1) {
+    throw new Error(`unblock_search requires exactly one of 'query', 'flights', or 'iphone' (received: ${activeBranches.join(", ")}).`);
+  } else if (isPresent(args.flights) && !isPresent(args.iphone)) {
+    selectedBranch = "flights";
+  } else if (isPresent(args.iphone) && !isPresent(args.flights)) {
+    selectedBranch = "iphone";
+  } else {
     const allowed: string[] = [];
     if (cfg.enabledKinds.includes("web")) allowed.push("'query'");
     if (cfg.enabledKinds.includes("flights")) allowed.push("'flights'");
     if (cfg.enabledKinds.includes("iphone")) allowed.push("'iphone'");
     throw new Error(`unblock_search requires exactly one of ${allowed.join(", ") || "'query', 'flights', or 'iphone'"}.`);
   }
-  if (activeBranches.length > 1) {
-    throw new Error(`unblock_search requires exactly one of 'query', 'flights', or 'iphone' (received: ${activeBranches.join(", ")}).`);
-  }
 
   const strayWebKeys = WEB_OPTION_KEYS.filter((k) => isNonEmptyPresent(args[k]));
 
-  if (hasFlights) {
+  if (selectedBranch === "flights") {
     if (!cfg.enabledKinds.includes("flights")) {
       throw new Error(`"flights" search is disabled in unblock-search enabledKinds.`);
     }
@@ -728,7 +744,7 @@ export async function runUnifiedSearch(
     return { ...res, kind: "flights" };
   }
 
-  if (hasIPhone) {
+  if (selectedBranch === "iphone") {
     if (!cfg.enabledKinds.includes("iphone")) {
       throw new Error(`"iphone" search is disabled in unblock-search enabledKinds (add "iphone" to enabledKinds to opt in).`);
     }
@@ -988,7 +1004,14 @@ function buildOpenClawWebSearchRequest(
     isPresent(args.cache_ttl_seconds) ? assertNonNegativeInteger(args.cache_ttl_seconds, "cache_ttl_seconds") : undefined;
   const verticals = assertOptionalStringArray(args.verticals, "verticals");
   const providers = assertOptionalStringArray(args.providers, "providers");
-  const freshness = optionalTrimmedString(args.freshness, "freshness") as SearchFreshness | undefined;
+  let freshness: SearchFreshness | undefined;
+  const rawFreshness = optionalTrimmedString(args.freshness, "freshness");
+  if (rawFreshness) {
+    if (!VALID_FRESHNESS.has(rawFreshness as SearchFreshness)) {
+      throw new Error(`Invalid freshness "${rawFreshness}" (expected "day", "week", "month", or "year").`);
+    }
+    freshness = rawFreshness as SearchFreshness;
+  }
 
   return {
     query,

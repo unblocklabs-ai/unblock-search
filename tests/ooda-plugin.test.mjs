@@ -392,6 +392,10 @@ test("flights branch maps clean params, infers one-way with booking_token, and v
     /not a valid calendar date/,
   );
   await assert.rejects(
+    tools.unblock_search.execute({ flights: { from: "JFK", to: "LHR", depart_date: "2027-02-17", return_date: "2027-02-10" } }, {}),
+    /must be on or after flights\.depart_date/,
+  );
+  await assert.rejects(
     tools.unblock_search.execute({ flights: { departure_token: "dtok", booking_token: "btok" } }, {}),
     /cannot be combined/,
   );
@@ -451,8 +455,12 @@ test("iphone branch handles start vs poll (including padded poll), rejects mixed
   assert.equal(polled.structuredContent.kind, "iphone");
   assert.deepEqual(calls.at(-1), ["GET", "https://search.invalid/v1/search/iphone/jobs/a%2Fb", undefined]);
 
-  // Mixed job_id + start fields, broken instagram_post, and removed app rejected before HTTP
+  // Mixed job_id + start fields, standalone empty iphone, broken instagram_post, and removed app rejected before HTTP
   const callsBefore = calls.length;
+  await assert.rejects(
+    tools.unblock_search.execute({ iphone: {} }, {}),
+    /requires either 'query'/,
+  );
   await assert.rejects(
     tools.unblock_search.execute({ iphone: { job_id: "ipj_1", query: "cats" } }, {}),
     /job_id cannot be combined with start parameter/,
@@ -542,7 +550,38 @@ test("exclusivity validation, domain_filter hint, strict null padding, and empty
     cache_ttl_seconds: 900,
   });
 
-  // Strict-mode null-padded payloads succeed cleanly
+  // M1: Empty branch objects alongside an active branch are ignored as strict/model padding
+  await tools.unblock_search.execute({ query: "cats", flights: {}, iphone: {} }, {});
+  assert.equal(calls.at(-1)[1], "https://search.invalid/v1/search");
+  assert.equal(calls.at(-1)[2].query, "cats");
+
+  await tools.unblock_search.execute({ query: "cats", flights: { from: "", airlines: [] } }, {});
+  assert.equal(calls.at(-1)[1], "https://search.invalid/v1/search");
+  assert.equal(calls.at(-1)[2].query, "cats");
+
+  // Strict-mode null-padded payloads succeed cleanly for both web and iphone branches
+  await tools.unblock_search.execute(
+    {
+      query: "strict web",
+      count: null,
+      mode: null,
+      verticals: null,
+      freshness: null,
+      include_domains: null,
+      exclude_domains: null,
+      providers: null,
+      rubric: null,
+      fields: null,
+      top_k_pages: null,
+      cache_ttl_seconds: null,
+      flights: null,
+      iphone: null,
+    },
+    {},
+  );
+  assert.equal(calls.at(-1)[1], "https://search.invalid/v1/search");
+  assert.equal(calls.at(-1)[2].query, "strict web");
+
   await tools.unblock_search.execute(
     {
       query: null,
@@ -644,6 +683,9 @@ test("OpenClaw web_search provider preserves domain_filter, snippet formatting, 
   assert.deepEqual(bodies.at(-1).exclude_domains, ["reddit.com", "pinterest.com"]);
   assert.equal(bodies.at(-1).include_domains, undefined);
   await assert.rejects(webTool.execute({ query: "news", domain_filter: ["example.com", "-reddit.com"] }), /cannot mix/);
+  const countBeforeBadFreshness = bodies.length;
+  await assert.rejects(webTool.execute({ query: "news", freshness: "decade" }), /Invalid freshness/);
+  assert.equal(bodies.length, countBeforeBadFreshness);
 
   const unified = await tools.unblock_search.execute("call-1", { query: "news", count: 0 });
   assert.equal(unified.details.kind, "web");
@@ -681,7 +723,7 @@ test("turn cancellation aborts in-flight HTTP across OODA and OpenClaw paths", {
   await assert.rejects(p2, { name: "AbortError" });
 });
 
-test("service reload hot-reloads credentials/baseUrl, rejects enabledKinds drift, and rejects broken apiKeyFile", async (t) => {
+test("service reload allows narrowing enabledKinds, rejects widening, and rejects broken apiKeyFile", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "search-ooda-"));
   t.after(() => rmSync(dir, { recursive: true }));
   writeFileSync(join(dir, "key.env"), "CODEX_LB_API_KEY=updated\n");
@@ -704,14 +746,17 @@ test("service reload hot-reloads credentials/baseUrl, rejects enabledKinds drift
   });
   assert.deepEqual(await fetchPage(), { url: "https://next.invalid/v1/fetch", auth: "Bearer updated" });
 
-  // M1: Changing enabledKinds on reload throws restart-required error and preserves active client
-  assert.throws(
-    () => service.onConfigReload({ baseUrl: "https://drifted.invalid", apiKey: "other", enabledKinds: ["web"] }),
-    /changing enabledKinds requires restarting/,
+  // H1: Narrowing enabledKinds hot-reloads cleanly and immediately blocks the disabled kind
+  await service.onConfigReload({ baseUrl: "https://next.invalid", apiKeyFile: "key.env", enabledKinds: ["web"] });
+  await assert.rejects(
+    tools.unblock_search.execute({ flights: { from: "JFK", to: "LHR", depart_date: "2027-02-10" } }, {}),
+    /"flights" search is disabled/,
   );
+
+  // Widening enabledKinds beyond startup-registered set throws restart-required error and preserves active client
   assert.throws(
     () => service.onConfigReload({ baseUrl: "https://drifted.invalid", apiKey: "other", enabledKinds: ["web", "extract", "flights", "iphone"] }),
-    /changing enabledKinds requires restarting/,
+    /adding enabledKinds \(iphone\) requires restarting/,
   );
   assert.deepEqual(await fetchPage(), { url: "https://next.invalid/v1/fetch", auth: "Bearer updated" });
 

@@ -12,21 +12,18 @@ function resolveCfg(host: OodaHostContext, config = host.pluginConfig): UnblockS
   return cfg;
 }
 
-function kindsKey(kinds: readonly SearchKind[]): string {
-  return [...kinds].sort().join(",");
-}
-
 export default {
   manifest,
   register(api) {
     let currentCfg = resolveCfg(api.host);
-    const registeredKindsKey = kindsKey(currentCfg.enabledKinds);
+    const registeredKinds = new Set<SearchKind>(currentCfg.enabledKinds);
     let client = new UnblockSearchClient(currentCfg);
     const reload = (config?: Record<string, unknown>) => {
       const nextCfg = resolveCfg(api.host, config);
-      if (kindsKey(nextCfg.enabledKinds) !== registeredKindsKey) {
+      const addedKinds = nextCfg.enabledKinds.filter((k) => !registeredKinds.has(k));
+      if (addedKinds.length > 0) {
         throw new Error(
-          `unblock-search: changing enabledKinds requires restarting the agent so registered tool schemas and readOnly flags stay in sync.`,
+          `unblock-search: adding enabledKinds (${addedKinds.join(", ")}) requires restarting the agent so registered tool schemas and readOnly flags stay in sync.`,
         );
       }
       // Validate explicit apiKeyFile eagerly so a broken reload cannot silently fall back to ambient keys.
