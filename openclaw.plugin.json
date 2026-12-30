@@ -14,10 +14,8 @@
       "unblock"
     ],
     "tools": [
-      "unblock_search_extract",
-      "unblock_fetch",
-      "unblock_search_flights",
-      "unblock_search_iphone"
+      "unblock_search",
+      "unblock_fetch"
     ]
   },
   "uiHints": {
@@ -32,6 +30,10 @@
     "defaultMode": {
       "label": "Default Search Mode",
       "help": "fast (single provider + failover), ranked (fan-out + d1.2 rerank), or extract (ranked + page fetch + d1.2 extraction)."
+    },
+    "enabledKinds": {
+      "label": "Enabled Search Kinds",
+      "help": "Defaults to [\"web\", \"extract\", \"flights\"]. Add \"iphone\" to opt in to physical iPhone Instagram search."
     }
   },
   "configSchema": {
@@ -57,6 +59,18 @@
           "ranked",
           "extract"
         ]
+      },
+      "enabledKinds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "web",
+            "extract",
+            "flights",
+            "iphone"
+          ]
+        }
       },
       "defaultVerticals": {
         "type": "array",

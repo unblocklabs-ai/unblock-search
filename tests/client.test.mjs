@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { UnblockSearchClient, resolveCodexLbApiKey } from "../dist/src/client.js";
+import pkg from "@unblocklabs/unblock-search/package.json" with { type: "json" };
+import { DEFAULT_TIMEOUT_MS, USER_AGENT, UnblockSearchClient, resolveCodexLbApiKey } from "../dist/src/client.js";
 
 test("resolveCodexLbApiKey reads dotenv apiKeyFile", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "unblock-search-test-"));
@@ -15,6 +16,69 @@ test("resolveCodexLbApiKey reads dotenv apiKeyFile", () => {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("client User-Agent tracks package.json version dynamically and defaults timeout to 120s", async () => {
+  assert.equal(DEFAULT_TIMEOUT_MS, 120_000);
+  assert.equal(USER_AGENT, `unblock-search-plugin/${pkg.version}`);
+
+  let seenUserAgent = "";
+  const client = new UnblockSearchClient({
+    baseUrl: "https://search.example.invalid",
+    apiKey: "sk-unit-test",
+    fetchImpl: async (_url, init) => {
+      seenUserAgent = String(init?.headers?.["User-Agent"] ?? "");
+      return Response.json({
+        url: "https://example.org",
+        final_url: "https://example.org",
+        fetch_backend: "direct",
+        markdown: "ok",
+        cache_hit: false,
+        took_ms: 10,
+        attempts: [],
+      });
+    },
+  });
+
+  await client.fetchPage({ url: "https://example.org" });
+  assert.equal(seenUserAgent, `unblock-search-plugin/${pkg.version}`);
+});
+
+test("client respects configured timeoutMs, default 120_000ms, and timeoutMs: 0 (unlimited)", async (t) => {
+  const scheduled = [];
+  const origSetTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...rest) => {
+    scheduled.push(ms);
+    return origSetTimeout(fn, ms, ...rest);
+  });
+
+  const okFetch = async () =>
+    Response.json({
+      query: "q",
+      mode: "ranked",
+      results: [],
+      telemetry: { cache_hit: false, took_ms: 1, providers_tried: [] },
+    });
+
+  // Default timeout is 120_000ms (even for slow X vertical, never lowered to 90_000ms)
+  const defaultClient = new UnblockSearchClient({ baseUrl: "https://search.example.invalid", apiKey: "sk", fetchImpl: okFetch });
+  await defaultClient.search({ query: "q", verticals: ["web"] });
+  await defaultClient.search({ query: "q", verticals: ["x"] });
+  assert.deepEqual(scheduled, [120_000, 120_000]);
+
+  // timeoutMs: 0 disables internal abort timers across search, fetch, flights, and iPhone
+  scheduled.length = 0;
+  const unlimitedClient = new UnblockSearchClient({
+    baseUrl: "https://search.example.invalid",
+    apiKey: "sk",
+    timeoutMs: 0,
+    fetchImpl: okFetch,
+  });
+  await unlimitedClient.search({ query: "q", verticals: ["x"] });
+  await unlimitedClient.fetchPage({ url: "https://example.org" });
+  await unlimitedClient.searchFlights({ departure_id: "JFK", arrival_id: "LHR" });
+  await unlimitedClient.searchIPhone({ query: "coffee", wait_seconds: 110 });
+  assert.deepEqual(scheduled, []);
 });
 
 test("UnblockSearchClient.search posts to /v1/search with bearer auth", async () => {
@@ -35,7 +99,7 @@ test("UnblockSearchClient.search posts to /v1/search with bearer auth", async ()
           results: [{ url: "https://nodejs.org", canonical_url: "https://nodejs.org/", title: "Node.js", snippet: "LTS release", vertical: "web", found_by: ["src_jina"] }],
           telemetry: { cache_hit: false, took_ms: 420, providers_tried: [] },
         }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
+        { status: 200, headers: { "Content-Type": "application/json" } },
       );
     },
   });
@@ -47,7 +111,7 @@ test("UnblockSearchClient.search posts to /v1/search with bearer auth", async ()
   assert.equal(res.results.length, 1);
 });
 
-test("UnblockSearchClient.searchFlights posts to /v1/search/flights", async () => {
+test("UnblockSearchClient.searchFlights keeps standalone extra_params compatibility", async () => {
   let seenUrl = "";
   let seenBody = null;
   const client = new UnblockSearchClient({
@@ -69,7 +133,7 @@ test("UnblockSearchClient.searchFlights posts to /v1/search/flights", async () =
           search_metadata: { status: "Success" },
           telemetry: { took_ms: 120, cache_hit: false, source_id: "src_serpapi", adapter: "serpapi" },
         }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
+        { status: 200, headers: { "Content-Type": "application/json" } },
       );
     },
   });
@@ -81,10 +145,12 @@ test("UnblockSearchClient.searchFlights posts to /v1/search/flights", async () =
     type: 2,
     travel_class: 3,
     include_airlines: "DL",
+    extra_params: { emissions: 1 },
   });
   assert.equal(seenUrl, "https://search.example.invalid/v1/search/flights");
   assert.equal(seenBody.travel_class, 3);
   assert.equal(seenBody.include_airlines, "DL");
+  assert.deepEqual(seenBody.extra_params, { emissions: 1 });
   assert.equal(res.best_flights[0].price, 420);
 });
 
@@ -111,7 +177,7 @@ test("UnblockSearchClient.searchIPhone and getIPhoneSearchJob route cleanly", as
             raw_observations: [],
             telemetry: { took_ms: 32000 },
           }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
+          { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
       return new Response(
@@ -127,12 +193,12 @@ test("UnblockSearchClient.searchIPhone and getIPhoneSearchJob route cleanly", as
           raw_observations: [],
           telemetry: {},
         }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
+        { status: 200, headers: { "Content-Type": "application/json" } },
       );
     },
   });
 
-  const res = await client.searchIPhone({ query: "electrolyte review", scroll_pages: 1, inspect_top_k: 2 });
+  const res = await client.searchIPhone({ query: "electrolyte review", scroll_pages: 2, inspect_top_k: 3 });
   assert.equal(calls[0].url, "https://search.example.invalid/v1/search/iphone");
   assert.equal(calls[0].method, "POST");
   assert.equal(calls[0].body.app, "instagram");

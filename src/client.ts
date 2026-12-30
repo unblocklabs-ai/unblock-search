@@ -162,7 +162,7 @@ export interface UnblockFlightSearchResponse {
 }
 
 export type IPhoneApp = "instagram";
-export type IPhoneTaskType = "instagram_search" | "instagram_profile" | "instagram_post";
+export type IPhoneTaskType = "instagram_search" | "instagram_profile";
 export type IPhoneSearchTab = "meta_ai" | "top" | "for_you" | "profiles" | "accounts" | "reels" | "audio" | "tags" | "places";
 
 export interface UnblockIPhoneSearchRequest {
@@ -224,7 +224,27 @@ export interface UnblockIPhoneSearchResponse {
 }
 
 export const DEFAULT_BASE_URL = "https://codex.unblocklabs.ai";
+export const DEFAULT_TIMEOUT_MS = 120_000;
 export const DEFAULT_KEY_FILE = path.join(os.homedir(), ".openclaw", "secrets", "unblock-memory-decisions.env");
+
+function readPackageVersion(): string {
+  for (const rel of ["../../package.json", "../package.json"]) {
+    try {
+      const candidate = new URL(rel, import.meta.url);
+      if (!fs.existsSync(candidate)) continue;
+      const parsed = JSON.parse(fs.readFileSync(candidate, "utf8")) as { name?: unknown; version?: unknown };
+      if (parsed.name === "@unblocklabs/unblock-search" && typeof parsed.version === "string" && parsed.version.trim()) {
+        return parsed.version.trim();
+      }
+    } catch {
+      // ignore and try next candidate
+    }
+  }
+  return "0.0.0";
+}
+
+export const PACKAGE_VERSION = readPackageVersion();
+export const USER_AGENT = `unblock-search-plugin/${PACKAGE_VERSION}`;
 
 function expandHome(p: string): string {
   return p.startsWith("~/") ? path.join(os.homedir(), p.slice(2)) : p;
@@ -286,7 +306,7 @@ export class UnblockSearchClient {
   private async requestJson<T>(method: "GET" | "POST", endpoint: string, body?: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
     const key = this.getApiKey();
     const resolvedTimeout =
-      timeoutMs !== undefined ? timeoutMs : this.cfg.timeoutMs !== undefined ? this.cfg.timeoutMs : 45_000;
+      timeoutMs !== undefined ? timeoutMs : this.cfg.timeoutMs !== undefined ? this.cfg.timeoutMs : DEFAULT_TIMEOUT_MS;
     const controller = new AbortController();
     const timer =
       resolvedTimeout > 0
@@ -295,7 +315,7 @@ export class UnblockSearchClient {
     try {
       const headers: Record<string, string> = {
         Authorization: `Bearer ${key}`,
-        "User-Agent": "unblock-search-plugin/0.3.3",
+        "User-Agent": USER_AGENT,
       };
       if (body !== undefined) {
         headers["Content-Type"] = "application/json";
@@ -333,16 +353,15 @@ export class UnblockSearchClient {
     };
     const isSlowVertical = verticals.some((v) => v === "x" || v === "twitter");
     const verticalFloor = isSlowVertical ? 90_000 : undefined;
+    const baseTimeout = this.cfg.timeoutMs !== undefined ? this.cfg.timeoutMs : DEFAULT_TIMEOUT_MS;
     const effectiveTimeout =
       req.timeout_ms !== undefined
         ? req.timeout_ms
-        : this.cfg.timeoutMs === 0
+        : baseTimeout === 0
           ? 0
-          : this.cfg.timeoutMs !== undefined
-            ? verticalFloor !== undefined
-              ? Math.max(this.cfg.timeoutMs, verticalFloor)
-              : this.cfg.timeoutMs
-            : verticalFloor;
+          : verticalFloor !== undefined
+            ? Math.max(baseTimeout, verticalFloor)
+            : baseTimeout;
     return this.requestJson("POST", "/v1/search", payload, effectiveTimeout, signal);
   }
 
@@ -374,14 +393,13 @@ export class UnblockSearchClient {
       cache_ttl_seconds: rest.cache_ttl_seconds ?? this.cfg.cacheTtlSeconds ?? 1800,
     };
     const iphoneFloor = Math.max(130_000, waitSeconds * 1000 + 20_000);
+    const baseTimeout = this.cfg.timeoutMs !== undefined ? this.cfg.timeoutMs : DEFAULT_TIMEOUT_MS;
     const effectiveTimeout =
       timeout_ms !== undefined
         ? timeout_ms
-        : this.cfg.timeoutMs === 0
+        : baseTimeout === 0
           ? 0
-          : this.cfg.timeoutMs !== undefined
-            ? Math.max(this.cfg.timeoutMs, iphoneFloor)
-            : iphoneFloor;
+          : Math.max(baseTimeout, iphoneFloor);
     return this.requestJson("POST", "/v1/search/iphone", payload, effectiveTimeout, signal);
   }
 
