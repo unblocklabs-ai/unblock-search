@@ -1,7 +1,7 @@
 {
   "id": "unblock-search",
   "name": "Unblock Search",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Centralized multi-provider web search, X/Twitter search, Google Flights, physical iPhone app search (Instagram Meta AI), escalating page fetch, and d1.2 reranking/extraction.",
   "activation": {
     "onStartup": true
@@ -10,8 +10,15 @@
     "./skills"
   ],
   "contracts": {
-    "webSearchProviders": ["unblock"],
-    "tools": ["unblock_search_extract", "unblock_fetch", "unblock_search_flights", "unblock_search_iphone"]
+    "webSearchProviders": [
+      "unblock"
+    ],
+    "tools": [
+      "unblock_search_extract",
+      "unblock_fetch",
+      "unblock_search_flights",
+      "unblock_search_iphone"
+    ]
   },
   "uiHints": {
     "baseUrl": {
@@ -31,20 +38,37 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "baseUrl": { "type": "string" },
-      "apiKey": { "type": ["string", "object"] },
-      "apiKeyFile": { "type": "string" },
+      "baseUrl": {
+        "type": "string"
+      },
+      "apiKey": {
+        "type": [
+          "string",
+          "object"
+        ]
+      },
+      "apiKeyFile": {
+        "type": "string"
+      },
       "defaultMode": {
         "type": "string",
-        "enum": ["fast", "ranked", "extract"]
+        "enum": [
+          "fast",
+          "ranked",
+          "extract"
+        ]
       },
       "defaultVerticals": {
         "type": "array",
-        "items": { "type": "string" }
+        "items": {
+          "type": "string"
+        }
       },
       "defaultProviders": {
         "type": "array",
-        "items": { "type": "string" }
+        "items": {
+          "type": "string"
+        }
       },
       "timeoutMs": {
         "type": "integer",

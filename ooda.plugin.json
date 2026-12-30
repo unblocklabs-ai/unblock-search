@@ -1,9 +1,11 @@
 {
   "id": "unblock-search",
   "name": "Unblock Search",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "sdkApiVersion": 1,
   "minSdkMinor": 0,
-  "skills": ["./skills"],
+  "skills": [
+    "./skills"
+  ],
   "entry": "./dist/src/ooda-plugin.js"
 }
