@@ -39,8 +39,11 @@ const VALID_FRESHNESS = new Set<SearchFreshness>(["day", "week", "month", "year"
 const VALID_BACKENDS = new Set<FetchBackend>(["direct", "jina", "cloudflare"]);
 const VALID_FIELD_TYPES = new Set<ExtractionFieldType>(["text", "number", "date", "list", "estimate"]);
 const VALID_FIELD_KEYS = new Set(["name", "type", "instructions", "null_threshold", "decimals", "max", "unit"]);
+const FORBIDDEN_FIELD_NAMES = new Set(["__proto__", "constructor", "prototype"]);
 const VALID_IPHONE_TASK_TYPES = new Set(["instagram_search", "instagram_profile"]);
 const VALID_IPHONE_TABS = new Set(["meta_ai", "for_you", "top", "profiles", "audio", "tags"]);
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
+
 const FLIGHT_CABIN_MAP: Record<FlightCabin, 1 | 2 | 3 | 4> = {
   economy: 1,
   premium_economy: 2,
@@ -107,6 +110,38 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isPresent(value: unknown): boolean {
+  return value !== undefined && value !== null;
+}
+
+function isNonEmptyPresent(value: unknown): boolean {
+  if (!isPresent(value)) return false;
+  if (typeof value === "string" && value.trim() === "") return false;
+  if (Array.isArray(value) && value.length === 0) return false;
+  return true;
+}
+
+function optionalTrimmedString(value: unknown, label: string): string | undefined {
+  if (!isPresent(value)) return undefined;
+  if (typeof value !== "string") {
+    throw new Error(`${label} must be a string.`);
+  }
+  const trimmed = value.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function assertIsoDate(value: string, label: string): string {
+  if (!ISO_DATE_RE.test(value)) {
+    throw new Error(`${label} must be in YYYY-MM-DD format.`);
+  }
+  const [y, m, d] = value.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    throw new Error(`${label} "${value}" is not a valid calendar date.`);
+  }
+  return value;
+}
+
 function assertNonNegativeInteger(value: unknown, label: string): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
     throw new Error(`${label} must be an integer >= 0.`);
@@ -121,15 +156,12 @@ function assertPositiveInteger(value: unknown, label: string): number {
   return value;
 }
 
-function isPresent(value: unknown): boolean {
-  return value !== undefined && value !== null;
-}
-
 function assertOptionalStringArray(value: unknown, label: string): string[] | undefined {
   if (!isPresent(value)) return undefined;
   if (!Array.isArray(value)) {
     throw new Error(`${label} must be an array of strings.`);
   }
+  if (value.length === 0) return undefined;
   const out: string[] = [];
   for (const item of value) {
     if (typeof item !== "string" || !item.trim()) {
@@ -187,9 +219,9 @@ export function extractPluginConfig(raw: unknown): UnblockSearchPluginConfig {
     throw new Error(`Invalid unblock-search config: defaultMode "extract" requires "extract" in enabledKinds.`);
   }
 
-  const timeoutMs = isPresent(rec.timeoutMs) ? assertNonNegativeInteger(rec.timeoutMs, "timeoutMs") : undefined;
+  const timeoutMs = isPresent(rec.timeoutMs) ? assertNonNegativeInteger(rec.timeoutMs, "unblock-search: timeoutMs") : undefined;
   const cacheTtlSeconds =
-    isPresent(rec.cacheTtlSeconds) ? assertNonNegativeInteger(rec.cacheTtlSeconds, "cacheTtlSeconds") : undefined;
+    isPresent(rec.cacheTtlSeconds) ? assertNonNegativeInteger(rec.cacheTtlSeconds, "unblock-search: cacheTtlSeconds") : undefined;
 
   return {
     baseUrl: typeof rec.baseUrl === "string" ? rec.baseUrl : typeof ws.baseUrl === "string" ? ws.baseUrl : DEFAULT_BASE_URL,
@@ -442,13 +474,11 @@ export function buildFetchDescription(enabledKinds: readonly SearchKind[] = DEFA
 }
 
 export function translateExtractionFields(raw: unknown): Record<string, Record<string, unknown>> | undefined {
-  if (raw === undefined || raw === null) return undefined;
+  if (!isPresent(raw)) return undefined;
   if (!Array.isArray(raw)) {
     throw new Error("fields must be an array of { name, type, ... } objects.");
   }
-  if (raw.length === 0) {
-    throw new Error("fields must contain at least one extraction field.");
-  }
+  if (raw.length === 0) return undefined;
   const dict: Record<string, Record<string, unknown>> = {};
   for (let i = 0; i < raw.length; i++) {
     const entry = raw[i];
@@ -459,6 +489,9 @@ export function translateExtractionFields(raw: unknown): Record<string, Record<s
     const name = typeof entry.name === "string" ? entry.name.trim() : "";
     if (!name) {
       throw new Error(`fields[${i}].name must be a non-empty string.`);
+    }
+    if (FORBIDDEN_FIELD_NAMES.has(name)) {
+      throw new Error(`Extraction field name "${name}" is not allowed.`);
     }
     if (Object.prototype.hasOwnProperty.call(dict, name)) {
       throw new Error(`Duplicate extraction field name "${name}".`);
@@ -471,12 +504,8 @@ export function translateExtractionFields(raw: unknown): Record<string, Record<s
     if (type === "list") {
       spec.items = "text";
     }
-    if (isPresent(entry.instructions)) {
-      if (typeof entry.instructions !== "string") {
-        throw new Error(`fields[${i}].instructions must be a string.`);
-      }
-      if (entry.instructions.trim()) spec.instructions = entry.instructions.trim();
-    }
+    const instructions = optionalTrimmedString(entry.instructions, `fields[${i}].instructions`);
+    if (instructions) spec.instructions = instructions;
     if (isPresent(entry.null_threshold)) {
       if (typeof entry.null_threshold !== "number" || !Number.isFinite(entry.null_threshold) || entry.null_threshold < 0 || entry.null_threshold > 1) {
         throw new Error(`fields[${i}].null_threshold must be a number between 0 and 1.`);
@@ -489,12 +518,8 @@ export function translateExtractionFields(raw: unknown): Record<string, Record<s
     if (isPresent(entry.max)) {
       spec.max = assertPositiveInteger(entry.max, `fields[${i}].max`);
     }
-    if (isPresent(entry.unit)) {
-      if (typeof entry.unit !== "string") {
-        throw new Error(`fields[${i}].unit must be a string.`);
-      }
-      if (entry.unit.trim()) spec.unit = entry.unit.trim();
-    }
+    const unit = optionalTrimmedString(entry.unit, `fields[${i}].unit`);
+    if (unit) spec.unit = unit;
     dict[name] = spec;
   }
   return dict;
@@ -507,27 +532,21 @@ function translateFlightsArgs(raw: unknown): UnblockFlightSearchRequest {
   assertNoUnknownKeys(raw, KNOWN_FLIGHT_KEYS, "flights");
 
   const req: UnblockFlightSearchRequest = {};
-  if (isPresent(raw.from)) {
-    if (typeof raw.from !== "string" || !raw.from.trim()) throw new Error("flights.from must be a non-empty string.");
-    req.departure_id = raw.from.trim();
-  }
-  if (isPresent(raw.to)) {
-    if (typeof raw.to !== "string" || !raw.to.trim()) throw new Error("flights.to must be a non-empty string.");
-    req.arrival_id = raw.to.trim();
-  }
-  if (isPresent(raw.depart_date)) {
-    if (typeof raw.depart_date !== "string" || !raw.depart_date.trim()) throw new Error("flights.depart_date must be a non-empty string.");
-    req.outbound_date = raw.depart_date.trim();
-  }
-  if (isPresent(raw.return_date)) {
-    if (typeof raw.return_date !== "string" || !raw.return_date.trim()) throw new Error("flights.return_date must be a non-empty string.");
-    req.return_date = raw.return_date.trim();
-  }
-  if (isPresent(raw.cabin)) {
-    if (typeof raw.cabin !== "string" || !(raw.cabin in FLIGHT_CABIN_MAP)) {
+  const from = optionalTrimmedString(raw.from, "flights.from");
+  if (from) req.departure_id = from;
+  const to = optionalTrimmedString(raw.to, "flights.to");
+  if (to) req.arrival_id = to;
+  const departDate = optionalTrimmedString(raw.depart_date, "flights.depart_date");
+  if (departDate) req.outbound_date = assertIsoDate(departDate, "flights.depart_date");
+  const returnDate = optionalTrimmedString(raw.return_date, "flights.return_date");
+  if (returnDate) req.return_date = assertIsoDate(returnDate, "flights.return_date");
+
+  const cabin = optionalTrimmedString(raw.cabin, "flights.cabin");
+  if (cabin) {
+    if (!(cabin in FLIGHT_CABIN_MAP)) {
       throw new Error(`flights.cabin must be one of "economy", "premium_economy", "business", or "first".`);
     }
-    req.travel_class = FLIGHT_CABIN_MAP[raw.cabin as FlightCabin];
+    req.travel_class = FLIGHT_CABIN_MAP[cabin as FlightCabin];
   }
   if (isPresent(raw.adults)) {
     req.adults = assertPositiveInteger(raw.adults, "flights.adults");
@@ -542,58 +561,47 @@ function translateFlightsArgs(raw: unknown): UnblockFlightSearchRequest {
     req.stops = FLIGHT_STOPS_MAP[raw.max_stops];
   }
   const airlines = assertOptionalStringArray(raw.airlines, "flights.airlines");
-  if (airlines && airlines.length > 0) {
-    req.include_airlines = airlines.join(",");
-  }
+  if (airlines) req.include_airlines = airlines.join(",");
   const excludeAirlines = assertOptionalStringArray(raw.exclude_airlines, "flights.exclude_airlines");
-  if (excludeAirlines && excludeAirlines.length > 0) {
-    req.exclude_airlines = excludeAirlines.join(",");
-  }
+  if (excludeAirlines) req.exclude_airlines = excludeAirlines.join(",");
   if (isPresent(raw.max_price)) {
     req.max_price = assertNonNegativeInteger(raw.max_price, "flights.max_price");
   }
-  if (isPresent(raw.currency)) {
-    if (typeof raw.currency !== "string" || !raw.currency.trim()) throw new Error("flights.currency must be a non-empty string.");
-    req.currency = raw.currency.trim();
-  }
+  const currency = optionalTrimmedString(raw.currency, "flights.currency");
+  if (currency) req.currency = currency;
   if (isPresent(raw.deep_search)) {
     if (typeof raw.deep_search !== "boolean") throw new Error("flights.deep_search must be a boolean.");
     req.deep_search = raw.deep_search;
   }
-  if (isPresent(raw.departure_token)) {
-    if (typeof raw.departure_token !== "string" || !raw.departure_token.trim()) {
-      throw new Error("flights.departure_token must be a non-empty string.");
-    }
-    req.departure_token = raw.departure_token.trim();
-  }
-  if (isPresent(raw.booking_token)) {
-    if (typeof raw.booking_token !== "string" || !raw.booking_token.trim()) {
-      throw new Error("flights.booking_token must be a non-empty string.");
-    }
-    req.booking_token = raw.booking_token.trim();
-  }
-  if (isPresent(raw.multi_city_json)) {
-    if (typeof raw.multi_city_json !== "string" || !raw.multi_city_json.trim()) {
-      throw new Error("flights.multi_city_json must be a non-empty string.");
-    }
-    req.multi_city_json = raw.multi_city_json.trim();
-  }
+  const departureToken = optionalTrimmedString(raw.departure_token, "flights.departure_token");
+  if (departureToken) req.departure_token = departureToken;
+  const bookingToken = optionalTrimmedString(raw.booking_token, "flights.booking_token");
+  if (bookingToken) req.booking_token = bookingToken;
+  const multiCityJson = optionalTrimmedString(raw.multi_city_json, "flights.multi_city_json");
+  if (multiCityJson) req.multi_city_json = multiCityJson;
   if (isPresent(raw.cache_ttl_seconds)) {
     req.cache_ttl_seconds = assertNonNegativeInteger(raw.cache_ttl_seconds, "flights.cache_ttl_seconds");
+  }
+
+  if (req.departure_token && req.booking_token) {
+    throw new Error("flights.departure_token and flights.booking_token cannot be combined in the same call.");
   }
 
   const hasRoute = Boolean(req.departure_id && req.arrival_id);
   const hasMultiCity = Boolean(req.multi_city_json);
   const hasToken = Boolean(req.departure_token || req.booking_token);
   if (!hasRoute && !hasMultiCity && !hasToken) {
-    throw new Error("flights requires route parameters ('from' and 'to'), 'multi_city_json', 'departure_token', or 'booking_token'.");
+    throw new Error("flights requires route parameters ('from', 'to', 'depart_date'), 'multi_city_json', 'departure_token', or 'booking_token'.");
+  }
+  if (hasRoute && !hasMultiCity && !hasToken && !req.outbound_date) {
+    throw new Error("flights.depart_date (YYYY-MM-DD) is required when starting a route search.");
   }
 
   if (hasMultiCity) {
     req.type = 3;
   } else if (req.return_date) {
     req.type = 1;
-  } else if (hasRoute && !req.booking_token && !req.departure_token) {
+  } else if (hasRoute && !req.departure_token) {
     req.type = 2;
   }
 
@@ -606,40 +614,44 @@ function translateIPhoneArgs(raw: unknown): { pollJobId: string } | { startReq: 
   }
   assertNoUnknownKeys(raw, KNOWN_IPHONE_KEYS, "iphone");
 
-  const hasJobId = isPresent(raw.job_id);
-  const presentStartKeys = IPHONE_START_KEYS.filter((k) => isPresent(raw[k]));
+  const pollJobId = optionalTrimmedString(raw.job_id, "iphone.job_id");
+  const presentStartKeys = IPHONE_START_KEYS.filter((k) => {
+    const val = raw[k];
+    if (!isNonEmptyPresent(val)) return false;
+    if (k === "include_screenshots" && val === false) return false;
+    return true;
+  });
 
-  if (hasJobId) {
-    if (typeof raw.job_id !== "string" || !raw.job_id.trim()) {
-      throw new Error("iphone.job_id must be a non-empty string.");
-    }
+  if (pollJobId) {
     if (presentStartKeys.length > 0) {
       throw new Error(
         `iphone.job_id cannot be combined with start parameter(s): ${presentStartKeys.join(", ")}. Pass only { job_id } to poll.`,
       );
     }
-    return { pollJobId: raw.job_id.trim() };
+    return { pollJobId };
   }
 
-  const query = typeof raw.query === "string" ? raw.query.trim() : "";
+  const query = optionalTrimmedString(raw.query, "iphone.query");
   if (!query) {
     throw new Error("iphone requires either 'query' (to start a new search) or 'job_id' (to poll an existing job).");
   }
 
   let taskType: "instagram_search" | "instagram_profile" = "instagram_search";
-  if (isPresent(raw.task_type)) {
-    if (typeof raw.task_type !== "string" || !VALID_IPHONE_TASK_TYPES.has(raw.task_type)) {
+  const rawTaskType = optionalTrimmedString(raw.task_type, "iphone.task_type");
+  if (rawTaskType) {
+    if (!VALID_IPHONE_TASK_TYPES.has(rawTaskType)) {
       throw new Error(`iphone.task_type must be "instagram_search" or "instagram_profile".`);
     }
-    taskType = raw.task_type as "instagram_search" | "instagram_profile";
+    taskType = rawTaskType as "instagram_search" | "instagram_profile";
   }
 
   let tab = "meta_ai";
-  if (isPresent(raw.tab)) {
-    if (typeof raw.tab !== "string" || !VALID_IPHONE_TABS.has(raw.tab)) {
+  const rawTab = optionalTrimmedString(raw.tab, "iphone.tab");
+  if (rawTab) {
+    if (!VALID_IPHONE_TABS.has(rawTab)) {
       throw new Error(`iphone.tab must be one of "meta_ai", "for_you", "top", "profiles", "audio", or "tags".`);
     }
-    tab = raw.tab;
+    tab = rawTab;
   }
 
   const req: UnblockIPhoneSearchRequest = {
@@ -659,17 +671,11 @@ function translateIPhoneArgs(raw: unknown): { pollJobId: string } | { startReq: 
   if (isPresent(raw.cache_ttl_seconds)) {
     req.cache_ttl_seconds = assertNonNegativeInteger(raw.cache_ttl_seconds, "iphone.cache_ttl_seconds");
   }
-  if (isPresent(raw.preferred_worker)) {
-    if (typeof raw.preferred_worker !== "string" || !raw.preferred_worker.trim()) {
-      throw new Error("iphone.preferred_worker must be a non-empty string.");
-    }
-    req.preferred_worker = raw.preferred_worker.trim();
-  }
-  if (isPresent(raw.rubric)) {
-    if (typeof raw.rubric !== "string") throw new Error("iphone.rubric must be a string.");
-    if (raw.rubric.trim()) {
-      req.rerank = { enabled: true, rubric: raw.rubric.trim() };
-    }
+  const preferredWorker = optionalTrimmedString(raw.preferred_worker, "iphone.preferred_worker");
+  if (preferredWorker) req.preferred_worker = preferredWorker;
+  const rubric = optionalTrimmedString(raw.rubric, "iphone.rubric");
+  if (rubric) {
+    req.rerank = { enabled: true, rubric };
   }
   return { startReq: req };
 }
@@ -683,9 +689,12 @@ export async function runUnifiedSearch(
   if (!isPlainObject(args)) {
     throw new Error("unblock_search arguments must be an object.");
   }
+  if ("domain_filter" in args) {
+    throw new Error(`Parameter "domain_filter" is only supported by OpenClaw's web_search provider; use "include_domains" or "exclude_domains" on unblock_search.`);
+  }
   assertNoUnknownKeys(args, KNOWN_SEARCH_ROOT_KEYS, "unblock_search");
 
-  const hasQuery = isPresent(args.query);
+  const hasQuery = isNonEmptyPresent(args.query);
   const hasFlights = isPresent(args.flights);
   const hasIPhone = isPresent(args.iphone);
   const activeBranches = [
@@ -705,7 +714,7 @@ export async function runUnifiedSearch(
     throw new Error(`unblock_search requires exactly one of 'query', 'flights', or 'iphone' (received: ${activeBranches.join(", ")}).`);
   }
 
-  const strayWebKeys = WEB_OPTION_KEYS.filter((k) => isPresent(args[k]));
+  const strayWebKeys = WEB_OPTION_KEYS.filter((k) => isNonEmptyPresent(args[k]));
 
   if (hasFlights) {
     if (!cfg.enabledKinds.includes("flights")) {
@@ -716,7 +725,7 @@ export async function runUnifiedSearch(
     }
     const flightReq = translateFlightsArgs(args.flights);
     const res = await client.searchFlights(flightReq, signal);
-    return { kind: "flights", ...res };
+    return { ...res, kind: "flights" };
   }
 
   if (hasIPhone) {
@@ -731,25 +740,29 @@ export async function runUnifiedSearch(
       "pollJobId" in parsed
         ? await client.getIPhoneSearchJob(parsed.pollJobId, undefined, signal)
         : await client.searchIPhone(parsed.startReq, signal);
-    return { kind: "iphone", ...res };
+    return { ...res, kind: "iphone" };
   }
 
   // Web / news / X + optional extraction
   if (!cfg.enabledKinds.includes("web")) {
     throw new Error(`"web" search is disabled in unblock-search enabledKinds.`);
   }
-  const query = typeof args.query === "string" ? args.query.trim() : "";
+  const query = optionalTrimmedString(args.query, "unblock_search.query");
   if (!query) {
     throw new Error("unblock_search 'query' must be a non-empty string.");
   }
 
-  const hasExtractArgs = isPresent(args.fields) || isPresent(args.top_k_pages);
+  const hasFields = isNonEmptyPresent(args.fields);
+  const hasTopK = isPresent(args.top_k_pages);
+  const hasExtractArgs = hasFields || hasTopK;
+
   let explicitMode: SearchMode | undefined;
-  if (isPresent(args.mode)) {
-    if (typeof args.mode !== "string" || !VALID_MODES.has(args.mode as SearchMode)) {
-      throw new Error(`Invalid mode "${String(args.mode)}" (expected "fast", "ranked", or "extract").`);
+  const rawMode = optionalTrimmedString(args.mode, "mode");
+  if (rawMode) {
+    if (!VALID_MODES.has(rawMode as SearchMode)) {
+      throw new Error(`Invalid mode "${rawMode}" (expected "fast", "ranked", or "extract").`);
     }
-    explicitMode = args.mode as SearchMode;
+    explicitMode = rawMode as SearchMode;
   }
 
   if (hasExtractArgs && !cfg.enabledKinds.includes("extract")) {
@@ -763,15 +776,16 @@ export async function runUnifiedSearch(
   }
 
   const translatedFields = translateExtractionFields(args.fields);
-  const topKPages = isPresent(args.top_k_pages) ? assertNonNegativeInteger(args.top_k_pages, "top_k_pages") : undefined;
+  const topKPages = hasTopK ? assertNonNegativeInteger(args.top_k_pages, "top_k_pages") : undefined;
   const resolvedMode: SearchMode = hasExtractArgs ? "extract" : (explicitMode ?? cfg.defaultMode ?? "ranked");
 
   let freshness: SearchFreshness | undefined;
-  if (isPresent(args.freshness)) {
-    if (typeof args.freshness !== "string" || !VALID_FRESHNESS.has(args.freshness as SearchFreshness)) {
-      throw new Error(`Invalid freshness "${String(args.freshness)}" (expected "day", "week", "month", or "year").`);
+  const rawFreshness = optionalTrimmedString(args.freshness, "freshness");
+  if (rawFreshness) {
+    if (!VALID_FRESHNESS.has(rawFreshness as SearchFreshness)) {
+      throw new Error(`Invalid freshness "${rawFreshness}" (expected "day", "week", "month", or "year").`);
     }
-    freshness = args.freshness as SearchFreshness;
+    freshness = rawFreshness as SearchFreshness;
   }
 
   const count = isPresent(args.count) ? assertNonNegativeInteger(args.count, "count") : 10;
@@ -781,12 +795,7 @@ export async function runUnifiedSearch(
   const providers = assertOptionalStringArray(args.providers, "providers");
   const includeDomains = assertOptionalStringArray(args.include_domains, "include_domains");
   const excludeDomains = assertOptionalStringArray(args.exclude_domains, "exclude_domains");
-
-  let rubric: string | undefined;
-  if (isPresent(args.rubric)) {
-    if (typeof args.rubric !== "string") throw new Error("rubric must be a string.");
-    if (args.rubric.trim()) rubric = args.rubric.trim();
-  }
+  const rubric = optionalTrimmedString(args.rubric, "rubric");
 
   const req: UnblockSearchRequest = {
     query,
@@ -817,7 +826,7 @@ export async function runUnifiedSearch(
   };
 
   const res = await client.search(req, signal);
-  return { kind: "web", ...res };
+  return { ...res, kind: "web" };
 }
 
 export async function runUnifiedFetch(
@@ -834,27 +843,29 @@ export async function runUnifiedFetch(
   }
   assertNoUnknownKeys(args, KNOWN_FETCH_KEYS, "unblock_fetch");
 
-  const url = typeof args.url === "string" ? args.url.trim() : "";
+  const url = optionalTrimmedString(args.url, "unblock_fetch.url");
   if (!url) {
     throw new Error("unblock_fetch requires a non-empty 'url'.");
   }
 
-  if (isPresent(args.fields) && !cfg.enabledKinds.includes("extract")) {
+  if (isNonEmptyPresent(args.fields) && !cfg.enabledKinds.includes("extract")) {
     throw new Error(`"extract" is disabled in unblock-search enabledKinds.`);
   }
   const extractFields = translateExtractionFields(args.fields);
 
   let escalation: FetchBackend[] | undefined;
   if (isPresent(args.escalation)) {
-    if (!Array.isArray(args.escalation) || args.escalation.length === 0) {
-      throw new Error(`escalation must be a non-empty array of "direct", "jina", or "cloudflare".`);
+    if (!Array.isArray(args.escalation)) {
+      throw new Error(`escalation must be an array of "direct", "jina", or "cloudflare".`);
     }
-    escalation = args.escalation.map((item) => {
-      if (typeof item !== "string" || !VALID_BACKENDS.has(item as FetchBackend)) {
-        throw new Error(`Invalid escalation backend "${String(item)}" (expected "direct", "jina", or "cloudflare").`);
-      }
-      return item as FetchBackend;
-    });
+    if (args.escalation.length > 0) {
+      escalation = args.escalation.map((item) => {
+        if (typeof item !== "string" || !VALID_BACKENDS.has(item as FetchBackend)) {
+          throw new Error(`Invalid escalation backend "${String(item)}" (expected "direct", "jina", or "cloudflare").`);
+        }
+        return item as FetchBackend;
+      });
+    }
   }
 
   const maxChars = isPresent(args.max_chars) ? assertNonNegativeInteger(args.max_chars, "max_chars") : undefined;
@@ -887,42 +898,57 @@ export interface UnifiedToolSpec {
 }
 
 export function buildUnifiedTools(enabledKinds: readonly SearchKind[] = DEFAULT_ENABLED_KINDS): UnifiedToolSpec[] {
-  return [
-    {
+  const tools: UnifiedToolSpec[] = [];
+  const hasSearchKind =
+    enabledKinds.includes("web") || enabledKinds.includes("flights") || enabledKinds.includes("iphone");
+  if (hasSearchKind) {
+    tools.push({
       name: "unblock_search",
       description: buildSearchDescription(enabledKinds),
       parameters: buildSearchParamsSchema(enabledKinds),
       outputSchema: buildSearchOutputSchema(enabledKinds),
       run: runUnifiedSearch,
-    },
-    {
-      name: "unblock_fetch",
-      description: buildFetchDescription(enabledKinds),
-      parameters: buildFetchParamsSchema(enabledKinds),
-      outputSchema: FetchOutputSchema,
-      run: (client, cfg, args, signal) => runUnifiedFetch(client, cfg, args, signal),
-    },
-  ];
+    });
+  }
+  tools.push({
+    name: "unblock_fetch",
+    description: buildFetchDescription(enabledKinds),
+    parameters: buildFetchParamsSchema(enabledKinds),
+    outputSchema: FetchOutputSchema,
+    run: (client, cfg, args, signal) => runUnifiedFetch(client, cfg, args, signal),
+  });
+  return tools;
 }
 
 // Thin web-only compatibility schema & adapter for OpenClaw's core `web_search` provider slot.
-export const OpenClawWebSearchParamsSchema = {
-  type: "object",
-  additionalProperties: false,
-  properties: {
-    query: { type: "string", description: "Search query string." },
-    count: { type: "integer", description: "Max results (default 10; 0 = all)." },
-    mode: { type: "string", enum: ["fast", "ranked", "extract"], description: "Search mode." },
-    verticals: { type: "array", items: { type: "string" }, description: "Search verticals (['web'], ['news'], ['x'])." },
-    freshness: { type: "string", enum: ["day", "week", "month", "year"], description: "Recency filter." },
-    include_domains: { type: "array", items: { type: "string" }, description: "Restrict search to these domains." },
-    exclude_domains: { type: "array", items: { type: "string" }, description: "Exclude these domains." },
-    domain_filter: { type: "array", items: { type: "string" }, description: "Allowlist domains, or '-domain' denylist entries (not mixed)." },
-    providers: { type: "array", items: { type: "string" }, description: "Explicit provider allowlist." },
-    cache_ttl_seconds: { type: "integer", description: "Cache TTL seconds (0 = bypass cache)." },
-  },
-  required: ["query"],
-} satisfies JsonSchemaObject;
+export function buildOpenClawWebSearchParamsSchema(
+  enabledKinds: readonly SearchKind[] = DEFAULT_ENABLED_KINDS,
+): JsonSchemaObject {
+  const extractEnabled = enabledKinds.includes("extract");
+  return {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      query: { type: "string", description: "Search query string." },
+      count: { type: "integer", description: "Max results (default 10; 0 = all)." },
+      mode: {
+        type: "string",
+        enum: extractEnabled ? ["fast", "ranked", "extract"] : ["fast", "ranked"],
+        description: "Search mode.",
+      },
+      verticals: { type: "array", items: { type: "string" }, description: "Search verticals (['web'], ['news'], ['x'])." },
+      freshness: { type: "string", enum: ["day", "week", "month", "year"], description: "Recency filter." },
+      include_domains: { type: "array", items: { type: "string" }, description: "Restrict search to these domains." },
+      exclude_domains: { type: "array", items: { type: "string" }, description: "Exclude these domains." },
+      domain_filter: { type: "array", items: { type: "string" }, description: "Allowlist domains, or '-domain' denylist entries (not mixed)." },
+      providers: { type: "array", items: { type: "string" }, description: "Explicit provider allowlist." },
+      cache_ttl_seconds: { type: "integer", description: "Cache TTL seconds (0 = bypass cache)." },
+    },
+    required: ["query"],
+  };
+}
+
+export const OpenClawWebSearchParamsSchema = buildOpenClawWebSearchParamsSchema(DEFAULT_ENABLED_KINDS);
 
 function buildOpenClawWebSearchRequest(
   args: Record<string, unknown>,
@@ -931,11 +957,12 @@ function buildOpenClawWebSearchRequest(
   if (!cfg.enabledKinds.includes("web")) {
     throw new Error(`"web" search is disabled in unblock-search enabledKinds.`);
   }
-  const query = typeof args.query === "string" ? args.query.trim() : "";
+  const query = optionalTrimmedString(args.query, "web_search.query");
   if (!query) {
     throw new Error("web_search requires a non-empty 'query'.");
   }
-  const mode = isPresent(args.mode) ? (args.mode as SearchMode) : undefined;
+  const rawMode = optionalTrimmedString(args.mode, "mode");
+  const mode = rawMode as SearchMode | undefined;
   if (mode !== undefined && !VALID_MODES.has(mode)) {
     throw new Error(`Invalid mode "${String(mode)}" (expected "fast", "ranked", or "extract").`);
   }
@@ -943,9 +970,9 @@ function buildOpenClawWebSearchRequest(
     throw new Error(`"extract" mode is disabled in unblock-search enabledKinds.`);
   }
 
-  let includeDomains = Array.isArray(args.include_domains) ? args.include_domains.map(String) : undefined;
-  let excludeDomains = Array.isArray(args.exclude_domains) ? args.exclude_domains.map(String) : undefined;
-  if (Array.isArray(args.domain_filter)) {
+  let includeDomains = assertOptionalStringArray(args.include_domains, "include_domains");
+  let excludeDomains = assertOptionalStringArray(args.exclude_domains, "exclude_domains");
+  if (Array.isArray(args.domain_filter) && args.domain_filter.length > 0) {
     const entries = args.domain_filter.map((v) => String(v).trim()).filter(Boolean);
     const negatives = entries.filter((e) => e.startsWith("-")).map((e) => e.slice(1).trim()).filter(Boolean);
     const positives = entries.filter((e) => !e.startsWith("-"));
@@ -959,14 +986,17 @@ function buildOpenClawWebSearchRequest(
   const count = isPresent(args.count) ? assertNonNegativeInteger(args.count, "count") : 10;
   const cacheTtlSeconds =
     isPresent(args.cache_ttl_seconds) ? assertNonNegativeInteger(args.cache_ttl_seconds, "cache_ttl_seconds") : undefined;
+  const verticals = assertOptionalStringArray(args.verticals, "verticals");
+  const providers = assertOptionalStringArray(args.providers, "providers");
+  const freshness = optionalTrimmedString(args.freshness, "freshness") as SearchFreshness | undefined;
 
   return {
     query,
     mode,
-    verticals: Array.isArray(args.verticals) ? args.verticals.map(String) : undefined,
-    providers: Array.isArray(args.providers) ? args.providers.map(String) : undefined,
+    verticals,
+    providers,
     max_results: count,
-    freshness: isPresent(args.freshness) ? (args.freshness as SearchFreshness) : undefined,
+    freshness,
     include_domains: includeDomains,
     exclude_domains: excludeDomains,
     cache_ttl_seconds: cacheTtlSeconds,
@@ -1012,7 +1042,7 @@ export async function runOpenClawWebSearch(
 export function registerUnblockSearch(api: any): void {
   const pluginCfg = extractPluginConfig(api.pluginConfig ?? api.config?.plugins?.entries?.["unblock-search"]?.config);
 
-  if (typeof api.registerWebSearchProvider === "function") {
+  if (typeof api.registerWebSearchProvider === "function" && pluginCfg.enabledKinds.includes("web")) {
     api.registerWebSearchProvider({
       id: "unblock",
       label: "Unblock Search (codex-lb)",
@@ -1044,7 +1074,7 @@ export function registerUnblockSearch(api: any): void {
         return {
           description:
             "Search the web, news, and X/Twitter through the centralized Unblock Search gateway (multi-provider fan-out with automatic failover, calibrated d1.2 grading, and synthesized answer summary).",
-          parameters: OpenClawWebSearchParamsSchema,
+          parameters: buildOpenClawWebSearchParamsSchema(mergedCfg.enabledKinds),
           execute: (args: Record<string, unknown>, execCtx?: { signal?: AbortSignal }) =>
             runOpenClawWebSearch(client, mergedCfg, args, execCtx?.signal),
         };

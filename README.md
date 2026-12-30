@@ -13,7 +13,7 @@ Thin OODA & OpenClaw plugin, bundled agent skill (`skills/unblock-search/SKILL.m
   - `unblock_fetch` — escalating URL fetch (`direct` → `jina` Reader → `cloudflare` headless browser) with optional typed `fields` extraction.
 - **Per-node gating (`enabledKinds`):** Defaults to `["web", "extract", "flights"]` (iPhone is opt-in). Disabled kinds are omitted from registered JSON schemas and rejected at runtime.
 - **OpenClaw `web_search` compatibility:** Also registers OpenClaw's core `web_search` provider `"unblock"` (thin web-only adapter keeping `domain_filter` and graded snippet formatting).
-- **OODA codemode ready:** Both tools register with `readOnly: true`, closed `additionalProperties: false` parameter schemas (strict-schema compatible across OpenAI, Claude, and Gemini), concise `outputSchema`, and `structuredContent` so QuickJS codemode scripts receive native JS objects directly.
+- **OODA codemode ready:** Registers closed `additionalProperties: false` parameter schemas (strict-schema compatible across OpenAI, Claude, and Gemini), concise `outputSchema`, and `structuredContent` so QuickJS codemode scripts receive native JS objects directly. `unblock_fetch` always registers with `readOnly: true`, and `unblock_search` registers with `readOnly: true` on default nodes (switching to `readOnly: false` when `"iphone"` is enabled so physical device worker jobs are not auto-replayed on failover).
 - **Ships with an agent skill:** `./skills/unblock-search/SKILL.md` is declared in both `ooda.plugin.json` and `openclaw.plugin.json`.
 
 ## Configuration
